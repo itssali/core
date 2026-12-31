@@ -6,6 +6,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+import httpx2
 import ollama
 import probatio
 
@@ -97,6 +98,7 @@ def _convert_content(
     if isinstance(chat_content, conversation.ToolResultContent):
         return ollama.Message(
             role=MessageRole.TOOL.value,
+            tool_name=chat_content.tool_name,
             content=json_dumps(
                 {
                     "data": chat_content.result.data,
@@ -288,21 +290,25 @@ class OllamaBaseLLMEntity(Entity):
                     think=settings.get(CONF_THINK),
                     format=output_format,
                 )
-            except (ollama.RequestError, ollama.ResponseError) as err:
+                # The streamed request only runs while the response is consumed
+                message_history.messages.extend(
+                    [
+                        _convert_content(content)
+                        async for content in chat_log.async_add_delta_content_stream(
+                            self.entity_id, _transform_stream(response_generator)
+                        )
+                    ]
+                )
+            except (
+                ollama.RequestError,
+                ollama.ResponseError,
+                httpx2.HTTPError,
+            ) as err:
                 # pylint: disable-next=home-assistant-log-and-raise
                 _LOGGER.error("Unexpected error talking to Ollama server: %s", err)
                 raise HomeAssistantError(
                     f"Sorry, I had a problem talking to the Ollama server: {err}"
                 ) from err
-
-            message_history.messages.extend(
-                [
-                    _convert_content(content)
-                    async for content in chat_log.async_add_delta_content_stream(
-                        self.entity_id, _transform_stream(response_generator)
-                    )
-                ]
-            )
 
             if not chat_log.unresponded_tool_results:
                 break
@@ -321,15 +327,17 @@ class OllamaBaseLLMEntity(Entity):
             # Keep all messages
             return
 
-        # Ignore the in progress user message
-        num_previous_rounds = message_history.num_user_messages - 1
-        if num_previous_rounds >= max_messages:
-            # Trim history but keep system prompt (first message).
-            # Every other message should be an assistant message, so keep 2x
-            # message objects. Also keep the last in progress user message
-            num_keep = 2 * max_messages + 1
-            drop_index = len(message_history.messages) - num_keep
+        # A round starts at a user message and may also hold tool calls and results,
+        # so cut at a user message instead of counting messages per round.
+        user_indexes = [
+            index
+            for index, message in enumerate(message_history.messages)
+            if message.role == MessageRole.USER.value
+        ]
+        # The last user message is the in progress round
+        if len(user_indexes) > max_messages + 1:
+            # Trim history but keep system prompt (first message)
             message_history.messages = [
                 message_history.messages[0],
-                *message_history.messages[drop_index:],
+                *message_history.messages[user_indexes[-(max_messages + 1)] :],
             ]

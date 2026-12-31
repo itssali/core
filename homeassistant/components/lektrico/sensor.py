@@ -13,7 +13,6 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.const import (
-    ATTR_SERIAL_NUMBER,
     CONF_TYPE,
     PERCENTAGE,
     UnitOfElectricCurrent,
@@ -28,6 +27,7 @@ from homeassistant.exceptions import IntegrationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.typing import StateType
 
+from .const import CONF_SERIAL_NUMBER
 from .coordinator import LektricoConfigEntry, LektricoDeviceDataUpdateCoordinator
 from .entity import LektricoEntity
 
@@ -38,6 +38,18 @@ class LektricoSensorEntityDescription(SensorEntityDescription):
 
     value_fn: Callable[[dict[str, Any]], StateType]
 
+
+STATE_OPTIONS = [
+    "available",
+    "charging",
+    "connected",
+    "error",
+    "locked",
+    "need_auth",
+    "paused",
+    "paused_by_scheduler",
+    "updating_firmware",
+]
 
 LIMIT_REASON_OPTIONS = [
     "no_limit",
@@ -58,19 +70,13 @@ SENSORS_FOR_CHARGERS: tuple[LektricoSensorEntityDescription, ...] = (
     LektricoSensorEntityDescription(
         key="state",
         device_class=SensorDeviceClass.ENUM,
-        options=[
-            "available",
-            "charging",
-            "connected",
-            "error",
-            "locked",
-            "need_auth",
-            "paused",
-            "paused_by_scheduler",
-            "updating_firmware",
-        ],
+        options=STATE_OPTIONS,
         translation_key="state",
-        value_fn=lambda data: str(data["charger_state"]),
+        value_fn=lambda data: (
+            str(data["charger_state"])
+            if str(data["charger_state"]) in STATE_OPTIONS
+            else None
+        ),
     ),
     LektricoSensorEntityDescription(
         key="charging_time",
@@ -306,7 +312,7 @@ async def async_setup_entry(
         LektricoSensor(
             description,
             coordinator,
-            f"{entry.data[CONF_TYPE]}_{entry.data[ATTR_SERIAL_NUMBER]}",
+            f"{entry.data[CONF_TYPE]}_{entry.data[CONF_SERIAL_NUMBER]}",
         )
         for description in sensors_to_be_used
     )

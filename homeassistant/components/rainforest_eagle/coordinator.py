@@ -46,7 +46,7 @@ def _discard_invalid_summations(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
-class EagleDataCoordinator(DataUpdateCoordinator):
+class EagleDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Get the latest data from the Eagle device."""
 
     config_entry: RainforestEagleConfigEntry
@@ -91,7 +91,7 @@ class EagleDataCoordinator(DataUpdateCoordinator):
 
         return True
 
-    async def _async_update_data_200(self):
+    async def _async_update_data_200(self) -> dict[str, Any]:
         """Get the latest data from the Eagle-200 device."""
         if (eagle200_meter := self.eagle200_meter) is None:
             hub = aioeagle.EagleHub(
@@ -99,6 +99,8 @@ class EagleDataCoordinator(DataUpdateCoordinator):
                 self.cloud_id,
                 self.config_entry.data[CONF_INSTALL_CODE],
                 host=self.config_entry.data[CONF_HOST],
+                protocol="auto",
+                ssl=False,
             )
             eagle200_meter = aioeagle.ElectricMeter.create_instance(
                 hub, self.hardware_address
@@ -110,6 +112,10 @@ class EagleDataCoordinator(DataUpdateCoordinator):
         async with asyncio.timeout(30):
             data = await eagle200_meter.get_device_query()
 
+        # The first readings decide which sensors to create
+        if not data and (self.eagle200_meter is None or eagle200_meter.is_connected):
+            raise UpdateFailed("Gateway returned no readings")
+
         if self.eagle200_meter is None:
             self.eagle200_meter = eagle200_meter
         elif is_connected and not eagle200_meter.is_connected:
@@ -120,7 +126,7 @@ class EagleDataCoordinator(DataUpdateCoordinator):
             {var["Name"]: var["Value"] for var in data.values()}
         )
 
-    async def _async_update_data_100(self):
+    async def _async_update_data_100(self) -> dict[str, Any]:
         """Get the latest data from the Eagle-100 device."""
         try:
             data = await self.hass.async_add_executor_job(self._fetch_data_100)

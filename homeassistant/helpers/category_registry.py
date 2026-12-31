@@ -6,7 +6,13 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal, TypedDict, override
 
-from homeassistant.core import Event, HomeAssistant, callback, verify_event_loop_thread
+from homeassistant.core import (
+    DOMAIN as HOMEASSISTANT_DOMAIN,
+    Event,
+    HomeAssistant,
+    callback,
+    verify_event_loop_thread,
+)
 from homeassistant.util.dt import utc_from_timestamp, utcnow
 from homeassistant.util.event_type import EventType
 from homeassistant.util.hass_dict import HassKey
@@ -15,7 +21,7 @@ from homeassistant.util.ulid import ulid_now
 from .registry import BaseRegistry
 from .singleton import singleton
 from .storage import Store
-from .typing import UNDEFINED, UndefinedType
+from .typing import Undefined
 
 DATA_REGISTRY: HassKey[CategoryRegistry] = HassKey("category_registry")
 EVENT_CATEGORY_REGISTRY_UPDATED: EventType[EventCategoryRegistryUpdatedData] = (
@@ -102,6 +108,7 @@ class CategoryRegistry(BaseRegistry[CategoryRegistryStoreData]):
             STORAGE_KEY,
             atomic_writes=True,
             minor_version=STORAGE_VERSION_MINOR,
+            owner=HOMEASSISTANT_DOMAIN,
         )
 
     @callback
@@ -172,17 +179,17 @@ class CategoryRegistry(BaseRegistry[CategoryRegistryStoreData]):
         *,
         scope: str,
         category_id: str,
-        icon: str | UndefinedType | None = UNDEFINED,
-        name: str | UndefinedType = UNDEFINED,
+        icon: str | Undefined | None = Undefined,
+        name: str | Undefined = Undefined,
     ) -> CategoryEntry:
         """Update name or icon of the category."""
         old = self.categories[scope][category_id]
         changes: dict[str, Any] = {}
 
-        if icon is not UNDEFINED and icon != old.icon:
+        if icon is not Undefined and icon != old.icon:
             changes["icon"] = icon
 
-        if name is not UNDEFINED and name != old.name:
+        if name is not Undefined and name != old.name:
             changes["name"] = name
             self._async_ensure_name_is_available(scope, name, category_id)
 

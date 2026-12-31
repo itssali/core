@@ -372,8 +372,8 @@ async def test_simple_enum_sensors(
 
 
 # The oven cook mode sensor has been replaced by a select entity and is deprecated.
-DEPRECATED_COOK_MODE_UNIQUE_ID = "said_oven_single-oven_cook_mode"
-DEPRECATED_COOK_MODE_ISSUE_ID = "deprecated_oven_cook_mode_said_oven_single"
+DEPRECATED_COOK_MODE_UNIQUE_ID = "said_oven_single-oven_cook_mode_upper"
+DEPRECATED_COOK_MODE_ISSUE_ID = "deprecated_oven_cook_mode_said_oven_single_upper"
 
 
 async def test_oven_cook_mode_sensor_not_created_for_new_installs(
@@ -484,6 +484,7 @@ async def test_oven_cook_mode_sensor_kept_when_used_by_automation(
     issue = issue_registry.async_get_issue(DOMAIN, DEPRECATED_COOK_MODE_ISSUE_ID)
     assert issue is not None
     assert issue.translation_key == "deprecated_oven_cook_mode_scripts"
+    assert issue.breaks_in_ha_version == "2027.2.0"
     assert issue.config_entry_id == entry.entry_id
 
     await hass.config_entries.async_remove(entry.entry_id)
@@ -492,8 +493,10 @@ async def test_oven_cook_mode_sensor_kept_when_used_by_automation(
 
 
 # The oven target temperature sensor has been replaced by a number entity.
-DEPRECATED_TARGET_TEMP_UNIQUE_ID = "said_oven_single-oven_target_temperature"
-DEPRECATED_TARGET_TEMP_ISSUE_ID = "deprecated_oven_target_temperature_said_oven_single"
+DEPRECATED_TARGET_TEMP_UNIQUE_ID = "said_oven_single-oven_target_temperature_upper"
+DEPRECATED_TARGET_TEMP_ISSUE_ID = (
+    "deprecated_oven_target_temperature_said_oven_single_upper"
+)
 
 
 async def test_oven_target_temperature_sensor_not_created_for_new_installs(
@@ -604,6 +607,7 @@ async def test_oven_target_temperature_sensor_kept_when_used_by_automation(
     issue = issue_registry.async_get_issue(DOMAIN, DEPRECATED_TARGET_TEMP_ISSUE_ID)
     assert issue is not None
     assert issue.translation_key == "deprecated_oven_target_temperature_scripts"
+    assert issue.breaks_in_ha_version == "2027.2.0"
     assert issue.config_entry_id == entry.entry_id
 
     await hass.config_entries.async_remove(entry.entry_id)

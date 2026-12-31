@@ -1,8 +1,9 @@
 """Constants for the Marketplace."""
 
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING
 
 from homeassistant.const import __version__ as HAVERSION
+from homeassistant.util.hass_dict import HassKey
 from homeassistant.util.signal_type import SignalType
 
 if TYPE_CHECKING:
@@ -16,8 +17,6 @@ CLIENT_NAME = f"HomeAssistantMarketplace/{HAVERSION}"
 # serves as /local.
 DASHBOARD_RESOURCE_BASE = "/local/community"
 LEGACY_DASHBOARD_RESOURCE_BASE = "/hacsfiles"
-
-TV = TypeVar("TV")
 
 # A first install, the platforms add the entities of that repository. Not one
 # of the signals the panel subscribes to, it carries the repository itself.
@@ -59,5 +58,9 @@ LEGACY_HACS_SYSTEM_ID = (
 WARNING_VERSION = 1
 CONF_WARNING_ACCEPTED = "warning_accepted"
 
-# Installs that need a restart get an issue per repository and version
-RESTART_ISSUE_PREFIX = "restart_required_"
+# The id of the download profile, in the options of the config entry
+CONF_PROFILE = "profile"
+
+# The ids of repositories waiting for a restart. Not tied to the entry, a reload
+# does not load the installed code, only a restart does.
+DATA_PENDING_RESTART: HassKey[set[str]] = HassKey(f"{DOMAIN}_pending_restart")

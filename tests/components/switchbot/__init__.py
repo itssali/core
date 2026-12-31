@@ -401,6 +401,25 @@ WOCURTAIN3_SERVICE_INFO = BluetoothServiceInfoBleak(
 )
 
 
+# As heard by a passive scanner, which never receives the scan response.
+WOCURTAIN3_PASSIVE_SERVICE_INFO = BluetoothServiceInfoBleak(
+    name="AA:BB:CC:DD:EE:FF",
+    address="AA:BB:CC:DD:EE:FF",
+    manufacturer_data={2409: b"\xaa\xbb\xcc\xdd\xee\xff\x07\x03S\x11\x04\x01d"},
+    service_data={},
+    service_uuids=[],
+    rssi=-50,
+    source="passive_proxy",
+    advertisement=generate_advertisement_data(
+        manufacturer_data={2409: b"\xaa\xbb\xcc\xdd\xee\xff\x07\x03S\x11\x04\x01d"},
+    ),
+    device=generate_ble_device("AA:BB:CC:DD:EE:FF", None),
+    time=0,
+    connectable=True,
+    tx_power=-127,
+)
+
+
 WOBLINDTILT_SERVICE_INFO = BluetoothServiceInfoBleak(
     name="WoBlindTilt",
     address="AA:BB:CC:DD:EE:FF",
@@ -814,6 +833,32 @@ HUB3_SERVICE_INFO = BluetoothServiceInfoBleak(
         service_uuids=["cba20d00-224d-11e6-9fb8-0002a5d5c51b"],
     ),
     device=generate_ble_device("AA:BB:CC:DD:EE:FF", "Hub3"),
+    time=0,
+    connectable=True,
+    tx_power=-127,
+)
+
+HUB4_SERVICE_INFO = BluetoothServiceInfoBleak(
+    name="Hub4",
+    manufacturer_data={
+        2409: b"\xb0\xe9\xfen^)\x00\xffh&\xd6d\x94\x03\x994\x80",
+    },
+    service_data={"0000fd3d-0000-1000-8000-00805f9b34fb": b"\x00\x00d\x00\x12\x82\x48"},
+    service_uuids=["cba20d00-224d-11e6-9fb8-0002a5d5c51b"],
+    address="AA:BB:CC:DD:EE:FF",
+    rssi=-60,
+    source="local",
+    advertisement=generate_advertisement_data(
+        local_name="Hub4",
+        manufacturer_data={
+            2409: b"\xb0\xe9\xfen^)\x00\xffh&\xd6d\x94\x03\x994\x80",
+        },
+        service_data={
+            "0000fd3d-0000-1000-8000-00805f9b34fb": b"\x00\x00d\x00\x12\x82\x48"
+        },
+        service_uuids=["cba20d00-224d-11e6-9fb8-0002a5d5c51b"],
+    ),
+    device=generate_ble_device("AA:BB:CC:DD:EE:FF", "Hub4"),
     time=0,
     connectable=True,
     tx_power=-127,
@@ -1395,6 +1440,34 @@ PLUG_MINI_EU_SERVICE_INFO = BluetoothServiceInfoBleak(
     tx_power=-127,
 )
 
+PLUG_MINI_IT_SERVICE_INFO = BluetoothServiceInfoBleak(
+    name="Plug Mini (IT)",
+    manufacturer_data={
+        2409: b"\x94\xa9\x90T\x85^?\xa1\x00\x00\x04\xe6\x00\x00\x00\x00",
+    },
+    service_data={
+        "0000fd3d-0000-1000-8000-00805f9b34fb": b"\x00\x00\x00\x00\x12\x43\xc8\x15"
+    },
+    service_uuids=["cba20d00-224d-11e6-9fb8-0002a5d5c51b"],
+    address="AA:BB:CC:DD:EE:FF",
+    rssi=-60,
+    source="local",
+    advertisement=generate_advertisement_data(
+        local_name="Plug Mini (IT)",
+        manufacturer_data={
+            2409: b"\x94\xa9\x90T\x85^?\xa1\x00\x00\x04\xe6\x00\x00\x00\x00",
+        },
+        service_data={
+            "0000fd3d-0000-1000-8000-00805f9b34fb": b"\x00\x00\x00\x00\x12\x43\xc8\x15"
+        },
+        service_uuids=["cba20d00-224d-11e6-9fb8-0002a5d5c51b"],
+    ),
+    device=generate_ble_device("AA:BB:CC:DD:EE:FF", "Plug Mini (IT)"),
+    time=0,
+    connectable=True,
+    tx_power=-127,
+)
+
 
 RELAY_SWITCH_2PM_SERVICE_INFO = BluetoothServiceInfoBleak(
     name="Relay Switch 2PM",
@@ -1618,6 +1691,26 @@ ART_FRAME_INFO = BluetoothServiceInfoBleak(
     tx_power=-127,
 )
 
+KEYPAD_SERVICE_INFO = BluetoothServiceInfoBleak(
+    name="Keypad",
+    manufacturer_data={2409: b"\xaa\xbb\xcc\xdd\xee\xff\x12d\x00\x00\x00\x00"},
+    service_data={"0000fd3d-0000-1000-8000-00805f9b34fb": b"y\x00d"},
+    service_uuids=[],
+    address="AA:BB:CC:DD:EE:FF",
+    rssi=-60,
+    source="local",
+    advertisement=generate_advertisement_data(
+        local_name="Keypad",
+        manufacturer_data={2409: b"\xaa\xbb\xcc\xdd\xee\xff\x12d\x00\x00\x00\x00"},
+        service_data={"0000fd3d-0000-1000-8000-00805f9b34fb": b"y\x00d"},
+        service_uuids=[],
+    ),
+    device=generate_ble_device("AA:BB:CC:DD:EE:FF", "Keypad"),
+    time=0,
+    connectable=True,
+    tx_power=-127,
+)
+
 KEYPAD_VISION_INFO = BluetoothServiceInfoBleak(
     name="Keypad Vision",
     manufacturer_data={
@@ -1739,6 +1832,60 @@ STANDING_FAN_SERVICE_INFO = BluetoothServiceInfoBleak(
         service_uuids=["cba20d00-224d-11e6-9fb8-0002a5d5c51b"],
     ),
     device=generate_ble_device("AA:BB:CC:DD:EE:FF", "WoStandingFan"),
+    time=0,
+    connectable=True,
+    tx_power=-127,
+)
+
+
+OUTDOOR_PLUG_EU_SERVICE_INFO = BluetoothServiceInfoBleak(
+    name="Outdoor Plug (EU)",
+    manufacturer_data={
+        2409: b"\x94\xa9\x90T\x85^?\xa1\x00\x00\x04\xe6\x00\x00\x00\x00",
+    },
+    service_data={
+        "0000fd3d-0000-1000-8000-00805f9b34fb": b"\x00\x00\x00\x00\x12\x18\xd0\x15"
+    },
+    service_uuids=["cba20d00-224d-11e6-9fb8-0002a5d5c51b"],
+    address="AA:BB:CC:DD:EE:FF",
+    rssi=-60,
+    source="local",
+    advertisement=generate_advertisement_data(
+        local_name="Outdoor Plug (EU)",
+        manufacturer_data={
+            2409: b"\x94\xa9\x90T\x85^?\xa1\x00\x00\x04\xe6\x00\x00\x00\x00",
+        },
+        service_data={
+            "0000fd3d-0000-1000-8000-00805f9b34fb": b"\x00\x00\x00\x00\x12\x18\xd0\x15"
+        },
+        service_uuids=["cba20d00-224d-11e6-9fb8-0002a5d5c51b"],
+    ),
+    device=generate_ble_device("AA:BB:CC:DD:EE:FF", "Outdoor Plug (EU)"),
+    time=0,
+    connectable=True,
+    tx_power=-127,
+)
+
+
+LOCK_NANO_SERVICE_INFO = BluetoothServiceInfoBleak(
+    name="Lock Nano",
+    manufacturer_data={2409: b"\xb0\xe9\xfe\x11\x22\x33\x2a\x88\x08\x64\x70"},
+    service_data={
+        "0000fd3d-0000-1000-8000-00805f9b34fb": b"\x00\x80\x64\x00\x12\x24\x88"
+    },
+    service_uuids=["cba20d00-224d-11e6-9fb8-0002a5d5c51b"],
+    address="AA:BB:CC:DD:EE:FF",
+    rssi=-60,
+    source="local",
+    advertisement=generate_advertisement_data(
+        local_name="Lock Nano",
+        manufacturer_data={2409: b"\xb0\xe9\xfe\x11\x22\x33\x2a\x88\x08\x64\x70"},
+        service_data={
+            "0000fd3d-0000-1000-8000-00805f9b34fb": b"\x00\x80\x64\x00\x12\x24\x88"
+        },
+        service_uuids=["cba20d00-224d-11e6-9fb8-0002a5d5c51b"],
+    ),
+    device=generate_ble_device("AA:BB:CC:DD:EE:FF", "Lock Nano"),
     time=0,
     connectable=True,
     tx_power=-127,

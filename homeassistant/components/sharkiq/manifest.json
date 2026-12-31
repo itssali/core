@@ -4,9 +4,10 @@
   "categories": ["appliances_cleaning.cleaning"],
   "codeowners": ["@JeffResc", "@funkybunch"],
   "config_flow": true,
+  "connectivity": ["cloud"],
   "documentation": "https://www.home-assistant.io/integrations/sharkiq",
   "integration_type": "hub",
   "iot_class": "cloud_polling",
   "loggers": ["sharkiq"],
-  "requirements": ["sharkiq==1.5.0"]
+  "requirements": ["sharkiq==1.5.1"]
 }

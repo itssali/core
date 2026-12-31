@@ -88,7 +88,6 @@ CODE_INVALID_INPUTS = 400
 
 MIN_TIME_BETWEEN_UPDATES = timedelta(seconds=10)
 
-RE_DIGIT_TAIL = re.compile(r"^[^\.]*\d+\.?\d+[^\.]*$")
 RE_DECIMAL = re.compile(r"[^\d.]+")
 
 CONNECTION_ERROR = (
@@ -153,15 +152,4 @@ COMPONENT_CONFIG_SCHEMA_CONNECTION = {
     probatio.Inclusive(probatio.Secret(CONF_TOKEN), "v2_authentication"): cv.string,
     probatio.Inclusive(CONF_ORG, "v2_authentication"): cv.string,
     probatio.Optional(CONF_BUCKET, default=DEFAULT_BUCKET): cv.string,
-}
-
-# Same keys without defaults, used in CONFIG_SCHEMA to validate
-# without injecting default values (so we can detect explicit keys).
-COMPONENT_CONFIG_SCHEMA_CONNECTION_VALIDATORS = {
-    (
-        probatio.Optional(k.schema)
-        if isinstance(k, probatio.Optional) and k.default is not probatio.UNDEFINED
-        else k
-    ): v
-    for k, v in COMPONENT_CONFIG_SCHEMA_CONNECTION.items()
 }

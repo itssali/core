@@ -4,33 +4,41 @@ from collections.abc import Callable, Generator
 from dataclasses import dataclass
 import datetime as dt
 from http import HTTPStatus
+from http.client import RemoteDisconnected
 import logging
 import math
+import threading
+import time
 from typing import Any
 from unittest.mock import ANY, MagicMock, Mock, call, patch
 
+from influxdb.exceptions import InfluxDBClientError, InfluxDBServerError
+from influxdb_client.client.write_api import SYNCHRONOUS
+import probatio
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
+from urllib3.exceptions import ProtocolError
 
 from homeassistant.components import influxdb
-from homeassistant.components.influxdb.const import DEFAULT_BUCKET, DOMAIN
+from homeassistant.components.influxdb.const import DEFAULT_BUCKET, DOMAIN, RETRY_DELAY
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import (
     CONF_PATH,
+    EVENT_HOMEASSISTANT_STOP,
     PERCENTAGE,
     STATE_OFF,
     STATE_ON,
     STATE_STANDBY,
 )
 from homeassistant.core import HomeAssistant, split_entity_id
-from homeassistant.helpers import issue_registry as ir
-from homeassistant.setup import async_setup_component
+from homeassistant.helpers.typing import ConfigType
 
 from . import (
     BASE_OPTIONS,
     BASE_V1_CONFIG,
     BASE_V2_CONFIG,
     INFLUX_CLIENT_PATH,
+    INFLUX_CLIENT_V2_PATH,
     INFLUX_PATH,
     _get_write_api_mock_v1,
     _get_write_api_mock_v2,
@@ -71,7 +79,7 @@ def mock_client_fixture(
 ) -> Generator[MagicMock]:
     """Patch the InfluxDBClient object with mock for version under test."""
     if request.param == influxdb.API_VERSION_2:
-        client_target = f"{INFLUX_CLIENT_PATH}V2"
+        client_target = INFLUX_CLIENT_V2_PATH
     else:
         client_target = INFLUX_CLIENT_PATH
 
@@ -94,91 +102,6 @@ def get_mock_call_fixture(request: pytest.FixtureRequest):
     if request.param == influxdb.API_VERSION_2:
         return lambda body, precision=None: v2_call(body, precision)
     return lambda body, precision=None: call(body, time_precision=precision)
-
-
-@pytest.mark.parametrize(
-    (
-        "hass_config",
-        "mock_client",
-        "config_base",
-        "config_ext",
-        "config_update",
-        "get_write_api",
-    ),
-    [
-        (
-            {"influxdb": BASE_OPTIONS},
-            influxdb.DEFAULT_API_VERSION,
-            BASE_V1_CONFIG,
-            {
-                "api_version": influxdb.DEFAULT_API_VERSION,
-                "username": "user",
-                "password": "password",
-                "database": "db",
-                "ssl": False,
-                "verify_ssl": False,
-            },
-            {
-                "host": "host",
-                "port": 123,
-            },
-            _get_write_api_mock_v1,
-        ),
-        (
-            {"influxdb": BASE_OPTIONS},
-            influxdb.API_VERSION_2,
-            BASE_V2_CONFIG,
-            {
-                "api_version": influxdb.API_VERSION_2,
-                "token": "token",
-                "organization": "organization",
-                "bucket": "bucket",
-            },
-            {"url": "https://host:123"},
-            _get_write_api_mock_v2,
-        ),
-    ],
-    indirect=["mock_client"],
-)
-async def test_setup_config_full(
-    hass: HomeAssistant,
-    mock_client,
-    config_base,
-    config_ext,
-    config_update,
-    get_write_api,
-    issue_registry: ir.IssueRegistry,
-) -> None:
-    """Test the setup with full configuration."""
-    config = {
-        "influxdb": {
-            "host": "host",
-            "port": 123,
-        }
-    }
-    config["influxdb"].update(config_ext)
-
-    assert await async_setup_component(hass, influxdb.DOMAIN, config)
-    await hass.async_block_till_done()
-
-    assert get_write_api(mock_client).call_count == 2
-
-    conf_entries = hass.config_entries.async_entries(DOMAIN)
-
-    assert len(conf_entries) == 1
-
-    entry = conf_entries[0]
-
-    full_config = config_base.copy()
-    full_config.update(config_update)
-    full_config.update(config_ext)
-
-    assert entry.state is ConfigEntryState.LOADED
-    assert entry.data == full_config
-    assert issue_registry.async_get_issue(
-        domain=DOMAIN,
-        issue_id="deprecated_yaml",
-    )
 
 
 @pytest.mark.parametrize(
@@ -367,159 +290,56 @@ async def test_setup_config_path(
     assert mock_client.call_args.kwargs.get(CONF_PATH) == expected_path
 
 
-@pytest.mark.parametrize(
-    ("mock_client", "get_write_api", "config_ext"),
-    [
-        (influxdb.DEFAULT_API_VERSION, _get_write_api_mock_v1, {}),
-        (influxdb.DEFAULT_API_VERSION, _get_write_api_mock_v1, {"precision": "s"}),
-    ],
-    indirect=["mock_client"],
-)
-async def test_setup_minimal_config_no_connection_keys(
-    hass: HomeAssistant,
-    mock_client,
-    get_write_api,
-    config_ext,
-    issue_registry: ir.IssueRegistry,
-) -> None:
-    """Test the setup with non-connection YAML keys creates no deprecation issue."""
-    config = {"influxdb": {}}
-    config["influxdb"].update(config_ext)
-
-    assert await async_setup_component(hass, influxdb.DOMAIN, config)
-    await hass.async_block_till_done()
-
-    assert get_write_api(mock_client).call_count == 2
-
-    conf_entries = hass.config_entries.async_entries(DOMAIN)
-
-    assert len(conf_entries) == 1
-
-    entry = conf_entries[0]
-
-    assert entry.state is ConfigEntryState.LOADED
-    assert entry.data == BASE_V1_CONFIG
-
-    assert not issue_registry.async_get_issue(domain=DOMAIN, issue_id="deprecated_yaml")
+async def test_invalid_config_schema(hass: HomeAssistant) -> None:
+    """Test that invalid options are rejected in YAML."""
+    with pytest.raises(probatio.Invalid):
+        influxdb.CONFIG_SCHEMA({"influxdb": {"precision": "invalid"}})
 
 
 @pytest.mark.parametrize(
-    ("mock_client", "config_ext", "config_base", "get_write_api"),
+    ("hass_config", "mock_client", "config_base"),
     [
-        (
-            influxdb.API_VERSION_2,
-            {
-                "api_version": influxdb.API_VERSION_2,
-                "organization": "org",
-                "token": "token",
-            },
-            BASE_V2_CONFIG,
-            _get_write_api_mock_v2,
-        ),
-    ],
-    indirect=["mock_client"],
-)
-async def test_setup_minimal_config_with_connection_keys(
-    hass: HomeAssistant,
-    mock_client,
-    config_ext,
-    config_base,
-    get_write_api,
-    issue_registry: ir.IssueRegistry,
-) -> None:
-    """Test the setup with connection keys creates a deprecation issue."""
-    config = {"influxdb": {}}
-    config["influxdb"].update(config_ext)
-
-    assert await async_setup_component(hass, influxdb.DOMAIN, config)
-    await hass.async_block_till_done()
-
-    assert get_write_api(mock_client).call_count == 2
-
-    conf_entries = hass.config_entries.async_entries(DOMAIN)
-
-    assert len(conf_entries) == 1
-
-    entry = conf_entries[0]
-
-    assert entry.state is ConfigEntryState.LOADED
-    assert entry.data == config_base
-
-    assert issue_registry.async_get_issue(domain=DOMAIN, issue_id="deprecated_yaml")
-
-
-@pytest.mark.parametrize(
-    "config_ext",
-    [
-        {"username": "user"},
-        {"api_version": influxdb.API_VERSION_2, "organization": "organization"},
-        {"token": "token", "organization": "organization"},
-        {"api_version": influxdb.API_VERSION_2},
-        {
-            "api_version": influxdb.API_VERSION_2,
-            "token": "token",
-            "organization": "organization",
-            "username": "user",
-            "password": "pass",
-        },
-    ],
-)
-async def test_invalid_config_schema(
-    hass: HomeAssistant,
-    config_ext,
-) -> None:
-    """Test that invalid schema configs are rejected at setup."""
-    config = {"influxdb": {}}
-    config["influxdb"].update(config_ext)
-
-    assert not await async_setup_component(hass, influxdb.DOMAIN, config)
-
-
-@pytest.mark.parametrize(
-    ("mock_client", "config_base", "config_ext", "get_write_api"),
-    [
-        (
+        pytest.param(
+            {"influxdb": {"host": "host", "port": 123, "precision": "s"}},
             influxdb.DEFAULT_API_VERSION,
             BASE_V1_CONFIG,
-            {},
-            _get_write_api_mock_v1,
+            id="v1",
         ),
-        (
+        pytest.param(
+            {
+                "influxdb": {
+                    "api_version": influxdb.API_VERSION_2,
+                    "token": "token",
+                    "organization": "organization",
+                    "bucket": "bucket",
+                    "precision": "s",
+                }
+            },
             influxdb.API_VERSION_2,
             BASE_V2_CONFIG,
-            {
-                "api_version": influxdb.API_VERSION_2,
-                "organization": "org",
-                "token": "token",
-            },
-            _get_write_api_mock_v2,
+            id="v2",
         ),
     ],
     indirect=["mock_client"],
 )
-async def test_setup_no_import_when_config_entry_exist(
-    hass: HomeAssistant, mock_client, config_base, config_ext, get_write_api
+async def test_removed_connection_keys(
+    hass: HomeAssistant,
+    hass_config: ConfigType,
+    mock_client: MagicMock,
+    config_base: dict[str, Any],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Test the setup with minimal configuration and defaults."""
-    config = {"influxdb": {}}
-    config["influxdb"].update(config_ext)
-
-    mock_entry = MockConfigEntry(
-        domain=DOMAIN,
-        data=config_base,
-    )
+    """Test that leftover YAML connection keys are logged and ignored."""
+    mock_entry = MockConfigEntry(domain=DOMAIN, data=config_base)
     mock_entry.add_to_hass(hass)
 
-    conf_entries = hass.config_entries.async_entries(DOMAIN)
-
-    assert len(conf_entries) == 1
-
-    assert await async_setup_component(hass, influxdb.DOMAIN, config)
+    assert await hass.config_entries.async_setup(mock_entry.entry_id)
     await hass.async_block_till_done()
 
-    conf_entries = hass.config_entries.async_entries(DOMAIN)
-
-    assert len(conf_entries) == 1
+    assert mock_entry.state is ConfigEntryState.LOADED
+    for key in hass_config[DOMAIN].keys() - {"precision"}:
+        assert f"The '{key}' option has been removed" in caplog.text
+    assert "The 'precision' option" not in caplog.text
 
 
 async def _setup(
@@ -538,6 +358,42 @@ async def _setup(
     # A call is made to the write API during setup to test the connection.
     # Therefore we reset the write API mock here before the test begins.
     get_write_api(mock_influx_client).reset_mock()
+
+
+@pytest.mark.parametrize(
+    ("hass_config", "mock_client", "config_ext", "get_write_api"),
+    [
+        (
+            {"influxdb": BASE_OPTIONS},
+            influxdb.DEFAULT_API_VERSION,
+            BASE_V1_CONFIG,
+            _get_write_api_mock_v1,
+        ),
+        (
+            {"influxdb": BASE_OPTIONS},
+            influxdb.API_VERSION_2,
+            BASE_V2_CONFIG,
+            _get_write_api_mock_v2,
+        ),
+    ],
+    indirect=["mock_client"],
+)
+async def test_writer_stopped_on_homeassistant_stop(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    config_ext: dict[str, Any],
+    get_write_api: Callable[[MagicMock], MagicMock],
+) -> None:
+    """Test the writer thread is stopped when Home Assistant stops."""
+    await _setup(hass, mock_client, config_ext, get_write_api)
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    influx_thread = entry.runtime_data
+    assert influx_thread.is_alive()
+
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+    await hass.async_block_till_done()
+
+    assert not influx_thread.is_alive()
 
 
 @pytest.mark.parametrize(
@@ -566,6 +422,9 @@ async def test_event_listener(
     """Test the event listener."""
     await _setup(hass, mock_client, config_ext, get_write_api)
 
+    # A long list of timestamps followed by a list of floats
+    history = f"{[1796252400] * 5000} {[1.5, 2.5]}"
+
     # map of HA State to valid influxdb [state, value] fields
     valid = {
         "1": [None, 1],
@@ -585,6 +444,9 @@ async def test_event_listener(
             "last_seen": "Last seen 23 minutes ago",
             "updated_at": dt.datetime(2017, 1, 1, 0, 0),
             "multi_periods": "0.120.240.2023873",
+            "price": "23.5 EUR",
+            "version": "1.2.3",
+            "history": history,
         }
         body = [
             {
@@ -603,6 +465,10 @@ async def test_event_listener(
                     "updated_at_str": "2017-01-01 00:00:00",
                     "updated_at": 20170101000000,
                     "multi_periods_str": "0.120.240.2023873",
+                    "price_str": "23.5 EUR",
+                    "price": 23.5,
+                    "version_str": "1.2.3",
+                    "history_str": history,
                 },
             }
         ]
@@ -1862,6 +1728,146 @@ async def test_event_listener_scheduled_write(
 
 
 @pytest.mark.parametrize(
+    ("hass_config", "mock_client", "config_base", "get_write_api", "stale_error"),
+    [
+        (
+            {"influxdb": {}},
+            influxdb.API_VERSION_2,
+            BASE_V2_CONFIG,
+            _get_write_api_mock_v2,
+            ProtocolError(
+                "Connection aborted.",
+                RemoteDisconnected("Remote end closed connection without response"),
+            ),
+        ),
+        (
+            {"influxdb": {}},
+            influxdb.API_VERSION_2,
+            BASE_V2_CONFIG,
+            _get_write_api_mock_v2,
+            ConnectionResetError("Connection reset by peer"),
+        ),
+    ],
+    indirect=["mock_client"],
+    ids=["remote-disconnected", "connection-reset"],
+)
+async def test_v2_write_retried_once_on_stale_connection(
+    hass: HomeAssistant, mock_client, config_base, get_write_api, stale_error
+) -> None:
+    """Test the V2 write is retried once when the server closed the connection."""
+    await _setup(hass, mock_client, config_base, get_write_api)
+    write_api = get_write_api(mock_client)
+    write_api.side_effect = [stale_error, None]
+
+    # The retry happens immediately, without the 20 s retry delay
+    with patch.object(influxdb.time, "sleep") as mock_sleep:
+        hass.states.async_set("entity.entity_id", 1)
+        await hass.async_block_till_done()
+        await async_wait_for_queue_to_process(hass)
+        assert not mock_sleep.called
+    assert write_api.call_count == 2
+
+
+@pytest.mark.parametrize(
+    ("hass_config", "mock_client", "config_base", "get_write_api"),
+    [
+        (
+            {"influxdb": {}},
+            influxdb.API_VERSION_2,
+            BASE_V2_CONFIG,
+            _get_write_api_mock_v2,
+        ),
+    ],
+    indirect=["mock_client"],
+)
+async def test_v2_write_gives_up_after_stale_connection_retry(
+    hass: HomeAssistant, mock_client, config_base, get_write_api
+) -> None:
+    """Test the V2 write is retried only once when the connection stays closed."""
+    await _setup(hass, mock_client, config_base, get_write_api)
+    write_api = get_write_api(mock_client)
+    write_api.side_effect = ProtocolError(
+        "Connection aborted.",
+        RemoteDisconnected("Remote end closed connection without response"),
+    )
+
+    # No retry delay: max_retries is 0, the single immediate retry is the only one
+    with patch.object(influxdb.time, "sleep") as mock_sleep:
+        hass.states.async_set("entity.entity_id", 1)
+        await hass.async_block_till_done()
+        await async_wait_for_queue_to_process(hass)
+        assert not mock_sleep.called
+    assert write_api.call_count == 2
+
+
+@pytest.mark.parametrize(
+    ("hass_config", "mock_client", "config_base", "get_write_api", "stale_error"),
+    [
+        (
+            {"influxdb": {"max_retries": 1}},
+            influxdb.API_VERSION_2,
+            BASE_V2_CONFIG,
+            _get_write_api_mock_v2,
+            ProtocolError(
+                "Connection aborted.",
+                RemoteDisconnected("Remote end closed connection without response"),
+            ),
+        ),
+        (
+            {"influxdb": {"max_retries": 1}},
+            influxdb.API_VERSION_2,
+            BASE_V2_CONFIG,
+            _get_write_api_mock_v2,
+            ConnectionResetError("Connection reset by peer"),
+        ),
+    ],
+    indirect=["mock_client"],
+    ids=["remote-disconnected", "connection-reset"],
+)
+async def test_v2_write_second_stale_failure_uses_retry_loop(
+    hass: HomeAssistant, mock_client, config_base, get_write_api, stale_error
+) -> None:
+    """Test a second stale-connection failure enters the configured retry loop."""
+    await _setup(hass, mock_client, config_base, get_write_api)
+    write_api = get_write_api(mock_client)
+    write_api.side_effect = [stale_error, stale_error, None]
+
+    # The first stale failure is retried immediately inside write_v2; the
+    # second one raises ConnectionError and goes through the configured
+    # retry loop, sleeping RETRY_DELAY once before the third write succeeds
+    with patch.object(influxdb.time, "sleep") as mock_sleep:
+        hass.states.async_set("entity.entity_id", 1)
+        await hass.async_block_till_done()
+        await async_wait_for_queue_to_process(hass)
+        mock_sleep.assert_called_once_with(RETRY_DELAY)
+    assert write_api.call_count == 3
+
+
+@pytest.mark.parametrize(
+    ("hass_config", "mock_client"),
+    [({"influxdb": {}}, influxdb.API_VERSION_2)],
+    indirect=["mock_client"],
+)
+async def test_v2_write_api_is_synchronous(
+    hass: HomeAssistant, mock_client: MagicMock
+) -> None:
+    """Test the V2 write API is synchronous so write errors reach the retry logic."""
+    mock_entry = MockConfigEntry(domain=DOMAIN, data=BASE_V2_CONFIG)
+    mock_entry.add_to_hass(hass)
+
+    await hass.config_entries.async_setup(mock_entry.entry_id)
+    await hass.async_block_till_done()
+
+    hass.states.async_set("entity.entity_id", 1)
+    await hass.async_block_till_done()
+    await async_wait_for_queue_to_process(hass)
+
+    mock_client.return_value.write_api.assert_called_once_with(
+        write_options=SYNCHRONOUS
+    )
+
+
+@pytest.mark.parametrize(
     ("hass_config", "mock_client", "config_ext", "get_write_api", "get_mock_call"),
     [
         (
@@ -2005,7 +2011,7 @@ async def test_event_listener_attribute_name_conflict(
             BASE_V1_CONFIG,
             _get_write_api_mock_v1,
             influxdb.DEFAULT_API_VERSION,
-            influxdb.exceptions.InfluxDBClientError("fail"),
+            InfluxDBClientError("fail"),
         ),
         (
             {"influxdb": {}},
@@ -2013,7 +2019,7 @@ async def test_event_listener_attribute_name_conflict(
             BASE_V1_CONFIG,
             _get_write_api_mock_v1,
             influxdb.DEFAULT_API_VERSION,
-            influxdb.exceptions.InfluxDBServerError("fail"),
+            InfluxDBServerError("fail"),
         ),
         (
             {"influxdb": {}},
@@ -2076,9 +2082,7 @@ async def test_connection_failure_on_startup(
             BASE_V1_CONFIG,
             _get_write_api_mock_v1,
             influxdb.DEFAULT_API_VERSION,
-            influxdb.exceptions.InfluxDBClientError(
-                "fail", code=HTTPStatus.BAD_REQUEST
-            ),
+            InfluxDBClientError("fail", code=HTTPStatus.BAD_REQUEST),
         ),
         (
             {"influxdb": {}},
@@ -2287,95 +2291,22 @@ async def test_precision(
     write_api.reset_mock()
 
 
-@pytest.mark.parametrize(
-    ("mock_client", "config_ext", "get_write_api"),
-    [
-        (
-            influxdb.DEFAULT_API_VERSION,
-            {
-                "api_version": influxdb.DEFAULT_API_VERSION,
-                "host": "host",
-                "port": 123,
-                "username": "user",
-                "password": "password",
-                "database": "db",
-                "ssl": False,
-                "verify_ssl": False,
-            },
-            _get_write_api_mock_v1,
-        ),
-        (
-            influxdb.API_VERSION_2,
-            {
-                "api_version": influxdb.API_VERSION_2,
-                "token": "token",
-                "organization": "organization",
-                "bucket": "bucket",
-            },
-            _get_write_api_mock_v2,
-        ),
-    ],
-    indirect=["mock_client"],
-)
-async def test_setup_import_connection_error(
+async def test_waiters_released_after_unexpected_write_error(
     hass: HomeAssistant,
-    mock_client: MagicMock,
-    config_ext: dict[str, Any],
-    get_write_api,
-    issue_registry: ir.IssueRegistry,
 ) -> None:
-    """Test that a repair issue is created on import connection error."""
-    write_api = get_write_api(mock_client)
-    write_api.side_effect = ConnectionError("fail")
-
-    config = {"influxdb": {}}
-    config["influxdb"].update(config_ext)
-
-    assert await async_setup_component(hass, influxdb.DOMAIN, config)
-    await hass.async_block_till_done()
-
-    assert issue_registry.async_get_issue(
-        domain=DOMAIN,
-        issue_id="deprecated_yaml_import_issue_cannot_connect",
+    """Test waiters in a batch are released when the write raises an unexpected error."""
+    entry = MockConfigEntry(domain=DOMAIN)
+    influx = MagicMock()
+    influx.write.side_effect = RuntimeError("unexpected")
+    influx_thread = influxdb.InfluxThread(
+        hass, entry, influx, lambda event: {"measurement": "test"}, 0
     )
+    done = threading.Event()
+    influx_thread.queue.put((time.monotonic(), MagicMock()))
+    influx_thread.queue.put(done)
+    influx_thread.queue.put(None)
 
+    with pytest.raises(RuntimeError):
+        influx_thread.run()
 
-@pytest.mark.parametrize(
-    ("mock_client", "config_ext", "get_write_api"),
-    [
-        (
-            influxdb.DEFAULT_API_VERSION,
-            {
-                "host": "localhost",
-                "username": "user",
-                "password": "password",
-                "database": "db",
-            },
-            _get_write_api_mock_v1,
-        ),
-    ],
-    indirect=["mock_client"],
-)
-async def test_setup_import_already_exists(
-    hass: HomeAssistant,
-    mock_client: MagicMock,
-    config_ext: dict[str, Any],
-    get_write_api,
-    issue_registry: ir.IssueRegistry,
-) -> None:
-    """Test that no error issue is created when a config entry already exists."""
-    mock_entry = MockConfigEntry(domain=DOMAIN, data=BASE_V1_CONFIG)
-    mock_entry.add_to_hass(hass)
-
-    config = {"influxdb": {}}
-    config["influxdb"].update(config_ext)
-
-    assert await async_setup_component(hass, influxdb.DOMAIN, config)
-    await hass.async_block_till_done()
-
-    # No error issue should be created for single_instance_allowed
-    for issue in issue_registry.issues.values():
-        assert "deprecated_yaml_import_issue" not in issue.issue_id
-
-    # Deprecation warning should still be shown
-    assert issue_registry.async_get_issue(domain=DOMAIN, issue_id="deprecated_yaml")
+    assert done.is_set()

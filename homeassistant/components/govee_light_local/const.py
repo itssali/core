@@ -16,3 +16,16 @@ SCAN_INTERVAL = timedelta(seconds=30)
 # UDP response plus some jitter before flapping the entity state.
 DEVICE_TIMEOUT = SCAN_INTERVAL * 3
 DISCOVERY_TIMEOUT = 5
+# Addresses that failed to bind are retried on this cadence rather than every
+# poll: the library warns on each address that still fails.
+REBIND_INTERVAL = timedelta(minutes=5)
+
+# Passed to GoveeController.cleanup(): how long the library waits for connection_lost
+# before force-completing. Our own wait must exceed it, otherwise we walk away while the
+# socket is still bound and the next setup fails with EADDRINUSE.
+CLEANUP_TIMEOUT = 2
+CLEANUP_WAIT_TIMEOUT = 3
+
+CONF_FINGERPRINT = "fingerprint"
+# Lamps of the entry for every lamp that still need their own entry.
+CONF_LEGACY_LAMPS = "legacy_lamps"

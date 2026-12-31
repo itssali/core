@@ -3,7 +3,7 @@
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, override
+from typing import Any, TypedDict, override
 
 import probatio
 from xknx.telegram.address import DeviceAddressableType
@@ -14,7 +14,14 @@ from homeassistant.helpers import selector
 from ..const import CONF_PAYLOAD_LENGTH, CONF_VALUE, SelectConf
 from ..dpt import HaDptClass, get_supported_dpts
 from ..validation import ga_validator, maybe_ga_validator, sync_state_validator
-from .const import CONF_DPT, CONF_GA_PASSIVE, CONF_GA_STATE, CONF_GA_WRITE
+from .const import (
+    CONF_AREA_FROM_SPACE,
+    CONF_AREA_ID,
+    CONF_DPT,
+    CONF_GA_PASSIVE,
+    CONF_GA_STATE,
+    CONF_GA_WRITE,
+)
 from .util import dpt_string_to_dict
 
 
@@ -68,6 +75,31 @@ class KNXSectionFlat(KNXSelectorBase):
             "type": self.selector_type,
             "collapsible": self.collapsible,
         }
+
+
+class RegistryAreaOption(TypedDict, total=False):
+    """Value of KNXAreaSelector - one of both keys."""
+
+    area_id: str
+    # identifier of a space of the project; its area is created if missing
+    area_from_space: str
+
+
+class KNXAreaSelector(KNXSelectorBase):
+    """Area picker of a new entity, offering the areas of the project too."""
+
+    selector_type = "knx_area"
+    schema = probatio.Schema(
+        {
+            probatio.Exclusive(CONF_AREA_ID, "area"): str,
+            probatio.Exclusive(CONF_AREA_FROM_SPACE, "area"): str,
+        }
+    )
+
+    @override
+    def serialize(self) -> dict[str, Any]:
+        """Serialize the selector to a dictionary."""
+        return {"type": self.selector_type}
 
 
 class KNXSection(KNXSelectorBase):
@@ -209,6 +241,10 @@ class GASelector(KNXSelectorBase):
 
     `dpt_required` optional dpt only apply to dpt-class lists, enums are always required.
     `valid_dpt` is used in frontend to filter dropdown menu - no validation is done.
+    Combined with a dpt-class list it names additional DPTs outside of these classes.
+    `dpa_write` / `dpa_state` are KNX Information Model datapoint application
+    identifiers used by entity suggestion providers to assign addresses from
+    project data to that key - no validation is done and they are not serialized.
     """
 
     selector_type = "knx_group_address"
@@ -223,8 +259,14 @@ class GASelector(KNXSelectorBase):
         dpt: type[Enum] | list[HaDptClass] | None = None,
         dpt_required: bool = True,
         valid_dpt: str | Iterable[str] | None = None,
+        dpa_write: Iterable[str] | None = None,
+        dpa_state: Iterable[str] | None = None,
     ) -> None:
         """Initialize the group address selector."""
+        if dpa_write is not None and not write:
+            raise ValueError("`dpa_write` requires `write` to be allowed")
+        if dpa_state is not None and not state:
+            raise ValueError("`dpa_state` requires `state` to be allowed")
         self.write = write
         self.state = state
         self.passive = passive
@@ -233,6 +275,8 @@ class GASelector(KNXSelectorBase):
         self.dpt = dpt
         self.dpt_required = dpt_required
         self.valid_dpt = (valid_dpt,) if isinstance(valid_dpt, str) else valid_dpt
+        self.dpa_write = tuple(dpa_write) if dpa_write is not None else None
+        self.dpa_state = tuple(dpa_state) if dpa_state is not None else None
 
         self.schema = self.build_schema()
 
@@ -397,6 +441,8 @@ def ga(
     dpt: type[Enum] | list[HaDptClass] | None = None,
     dpt_required: bool = True,
     valid_dpt: str | Iterable[str] | None = None,
+    dpa_write: Iterable[str] | None = None,
+    dpa_state: Iterable[str] | None = None,
 ) -> probatio.Coerce:
     """Annotate a dataclass field with a group address selector.
 
@@ -413,6 +459,8 @@ def ga(
             dpt=dpt,
             dpt_required=dpt_required,
             valid_dpt=valid_dpt,
+            dpa_write=dpa_write,
+            dpa_state=dpa_state,
         )
     )
 

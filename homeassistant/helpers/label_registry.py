@@ -6,7 +6,13 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, TypedDict, override
 
-from homeassistant.core import Event, HomeAssistant, callback, verify_event_loop_thread
+from homeassistant.core import (
+    DOMAIN as HOMEASSISTANT_DOMAIN,
+    Event,
+    HomeAssistant,
+    callback,
+    verify_event_loop_thread,
+)
 from homeassistant.util.dt import utc_from_timestamp, utcnow
 from homeassistant.util.event_type import EventType
 from homeassistant.util.hass_dict import HassKey
@@ -18,7 +24,7 @@ from .normalized_name_base_registry import (
 from .registry import BaseRegistry
 from .singleton import singleton
 from .storage import Store
-from .typing import UNDEFINED, UndefinedType
+from .typing import Undefined
 
 DATA_REGISTRY: HassKey[LabelRegistry] = HassKey("label_registry")
 EVENT_LABEL_REGISTRY_UPDATED: EventType[EventLabelRegistryUpdatedData] = EventType(
@@ -106,6 +112,7 @@ class LabelRegistry(BaseRegistry[LabelRegistryStoreData]):
             STORAGE_KEY,
             atomic_writes=True,
             minor_version=STORAGE_VERSION_MINOR,
+            owner=HOMEASSISTANT_DOMAIN,
         )
 
     @callback
@@ -184,10 +191,10 @@ class LabelRegistry(BaseRegistry[LabelRegistryStoreData]):
         self,
         label_id: str,
         *,
-        color: str | UndefinedType | None = UNDEFINED,
-        description: str | UndefinedType | None = UNDEFINED,
-        icon: str | UndefinedType | None = UNDEFINED,
-        name: str | UndefinedType = UNDEFINED,
+        color: str | Undefined | None = Undefined,
+        description: str | Undefined | None = Undefined,
+        icon: str | Undefined | None = Undefined,
+        name: str | Undefined = Undefined,
     ) -> LabelEntry:
         """Update name of label."""
         old = self.labels[label_id]
@@ -198,10 +205,10 @@ class LabelRegistry(BaseRegistry[LabelRegistryStoreData]):
                 ("description", description),
                 ("icon", icon),
             )
-            if value is not UNDEFINED and getattr(old, attr_name) != value
+            if value is not Undefined and getattr(old, attr_name) != value
         }
 
-        if name is not UNDEFINED and name != old.name:
+        if name is not Undefined and name != old.name:
             changes["name"] = name
 
         if not changes:

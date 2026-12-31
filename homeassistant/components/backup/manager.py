@@ -24,7 +24,6 @@ from homeassistant.backup_restore import RESTORE_BACKUP_FILE, RESTORE_BACKUP_RES
 from homeassistant.const import __version__ as HAVERSION
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import (
-    frame,
     instance_id,
     integration_platform,
     issue_registry as ir,
@@ -821,15 +820,6 @@ class BackupManager:
                 continue
             if isinstance(result, BaseException):
                 raise result  # unexpected error
-            # Check for None to be backwards compatible with the old BackupAgent API,
-            # this can be removed in HA Core 2025.10
-            if not result:
-                frame.report_usage(
-                    "returns None from BackupAgent.async_get_backup",
-                    breaks_in_ha_version="2025.10",
-                    integration_domain=agent_id.partition(".")[0],
-                )
-                continue
             if backup is None:
                 if known_backup := self.known_backups.get(backup_id):
                     failed_addons = known_backup.failed_addons
@@ -964,7 +954,9 @@ class BackupManager:
         )
         for backup_id, backup in sorted(
             backups_to_delete.items(),
-            key=lambda backup_item: backup_item[1].date,
+            key=lambda backup_item: dt_util.parse_datetime(
+                backup_item[1].date, raise_on_error=True
+            ),
         ):
             for agent_id in backup.agents:
                 backups_to_delete_by_agent[agent_id][backup_id] = backup
@@ -1010,7 +1002,7 @@ class BackupManager:
             backup_id: error
             for backup_id, error_dict in zip(backup_ids, delete_results, strict=True)
             for error in error_dict.values()
-            if error and not isinstance(error, BackupNotFound)
+            if not isinstance(error, BackupNotFound)
         }
         if agent_errors:
             LOGGER.error(
@@ -1173,6 +1165,9 @@ class BackupManager:
 
         if with_automatic_settings:
             self.config.data.last_attempted_automatic_backup = dt_util.now()
+            self.store.save()
+        elif include_homeassistant:
+            self.config.data.last_attempted_manual_backup = dt_util.now()
             self.store.save()
 
         self.async_on_backup_event(
@@ -1355,6 +1350,12 @@ class BackupManager:
                         written_backup.backup.size
                     )
                     self.store.save()
+                elif written_backup.backup.homeassistant_included:
+                    self.config.data.last_completed_manual_backup = dt_util.now()
+                    self.config.data.last_completed_manual_backup_size = (
+                        written_backup.backup.size
+                    )
+                    self.store.save()
                 backup_success = True
 
             if with_automatic_settings:
@@ -1467,22 +1468,11 @@ class BackupManager:
         """Initiate restoring a backup."""
         agent = self.backup_agents[agent_id]
         try:
-            backup = await agent.async_get_backup(backup_id)
+            await agent.async_get_backup(backup_id)
         except BackupNotFound as err:
             raise BackupManagerError(
                 f"Backup {backup_id} not found in agent {agent_id}"
             ) from err
-        # Check for None to be backwards compatible with the old BackupAgent API,
-        # this can be removed in HA Core 2025.10
-        if not backup:
-            frame.report_usage(
-                "returns None from BackupAgent.async_get_backup",
-                breaks_in_ha_version="2025.10",
-                integration_domain=agent_id.partition(".")[0],
-            )
-            raise BackupManagerError(
-                f"Backup {backup_id} not found in agent {agent_id}"
-            )
 
         async def open_backup() -> AsyncIterator[bytes]:
             return await agent.async_download_backup(backup_id)
@@ -1637,22 +1627,11 @@ class BackupManager:
         except KeyError as err:
             raise BackupManagerError(f"Invalid agent selected: {agent_id}") from err
         try:
-            backup = await agent.async_get_backup(backup_id)
+            await agent.async_get_backup(backup_id)
         except BackupNotFound as err:
             raise BackupManagerError(
                 f"Backup {backup_id} not found in agent {agent_id}"
             ) from err
-        # Check for None to be backwards compatible with the old BackupAgent API,
-        # this can be removed in HA Core 2025.10
-        if not backup:
-            frame.report_usage(
-                "returns None from BackupAgent.async_get_backup",
-                breaks_in_ha_version="2025.10",
-                integration_domain=agent_id.partition(".")[0],
-            )
-            raise BackupManagerError(
-                f"Backup {backup_id} not found in agent {agent_id}"
-            )
         reader: IO[bytes]
         if agent_id in self.local_backup_agents:
             local_agent = self.local_backup_agents[agent_id]

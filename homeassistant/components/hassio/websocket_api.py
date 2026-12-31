@@ -10,7 +10,6 @@ import probatio
 
 from homeassistant.components import websocket_api
 from homeassistant.components.websocket_api import ActiveConnection
-from homeassistant.const import ATTR_NAME
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import config_validation as cv
@@ -24,6 +23,7 @@ from .const import (
     ATTR_DATA,
     ATTR_ENDPOINT,
     ATTR_METHOD,
+    ATTR_NAME,
     ATTR_PARAMS,
     ATTR_SESSION,
     ATTR_SESSION_DATA_USER_ID,
@@ -31,7 +31,6 @@ from .const import (
     ATTR_TIMEOUT,
     ATTR_VERSION,
     ATTR_WS_EVENT,
-    DATA_COMPONENT,
     EVENT_SUPERVISOR_EVENT,
     WS_ID,
     WS_TYPE,
@@ -44,7 +43,11 @@ from .const import (
 )
 from .coordinator import get_addons_list
 from .exceptions import HassioNotReadyError
-from .handler import HassioAPIError, get_supervisor_client
+from .handler import (
+    HassioAPIError,
+    get_supervisor_client,
+    get_supervisor_passthrough_client,
+)
 from .update_helper import update_addon, update_core
 
 SCHEMA_WEBSOCKET_EVENT = probatio.Schema(
@@ -121,7 +124,7 @@ async def websocket_supervisor_api(
     hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
 ) -> None:
     """Websocket handler to call Supervisor API."""
-    supervisor = hass.data[DATA_COMPONENT]
+    supervisor = get_supervisor_passthrough_client(hass)
 
     command = msg[ATTR_ENDPOINT]
     payload = msg.get(ATTR_DATA, {})

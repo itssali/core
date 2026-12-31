@@ -16,6 +16,7 @@ from victron_mqtt import (
     MetricKind,
     MetricType,
     OperationMode,
+    ValueType,
     VictronEnum,
 )
 
@@ -31,6 +32,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.redact import async_redact_data
+from homeassistant.helpers.storage import STORAGE_DIR
 
 from .const import CONF_INSTALLATION_ID, DOMAIN
 
@@ -44,6 +46,11 @@ type NewMetricCallback = Callable[
     [VictronVenusDevice, VictronVenusMetric, dr.DeviceInfo, str], None
 ]
 type FirmwareUpdateCallback = Callable[[FirmwareUpdateInfo], None]
+
+
+def checkpoint_path(hass: HomeAssistant, entry_id: str) -> str:
+    """Return the energy checkpoint path for a config entry."""
+    return hass.config.path(STORAGE_DIR, DOMAIN, f"{entry_id}.json")
 
 
 class Hub:
@@ -78,6 +85,7 @@ class Hub:
             installation_id=config.get(CONF_INSTALLATION_ID) or None,
             operation_mode=OperationMode.FULL,
             update_frequency_seconds=UPDATE_FREQUENCY_AUTO,
+            checkpoint_path=checkpoint_path(hass, entry.entry_id),
         )
         self._hub.on_new_metric = self._on_new_metric
         self._hub.on_firmware_update = self._on_firmware_update
@@ -155,6 +163,12 @@ class Hub:
         device: VictronVenusDevice,
         metric: VictronVenusMetric,
     ) -> None:
+        if metric.value_type is ValueType.JSON:
+            _LOGGER.debug(
+                "Skipping entity creation for JSON metric: %s", metric.unique_id
+            )
+            return
+
         _LOGGER.debug("New metric received. Device: %s, Metric: %s", device, metric)
         if TYPE_CHECKING:
             assert hub.installation_id is not None

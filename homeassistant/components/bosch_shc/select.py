@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, override
 
 from boschshcpy import (
     OutdoorSirenService,
+    SHCMicromoduleDimmer,
     SHCMicromoduleRelay,
     SHCMotionDetector2,
     SHCOutdoorSiren,
@@ -18,9 +19,11 @@ from boschshcpy import (
 )
 from boschshcpy.device import SHCDevice
 from boschshcpy.services_impl import (
+    DimmerConfigurationService,
     DisplayDirection,
     DisplayedTemperatureConfiguration,
     PirSensorConfigurationService,
+    PollControlService,
     PowerSwitchConfigurationService,
     SmartSensitivityControlService,
     SmokeSensitivityService,
@@ -47,6 +50,8 @@ class SHCSelectEntityDescription[_DeviceT: SHCDevice](SelectEntityDescription):
 
     current_option_fn: Callable[[_DeviceT, Sequence[str] | None], str | None]
     select_option_fn: Callable[[_DeviceT, str], None]
+    options_fn: Callable[[_DeviceT], list[str]] | None = None
+    reload_after_select: bool = False
 
 
 def _siren_current_option(
@@ -76,6 +81,38 @@ SIREN_SOUND_LEVEL_DESCRIPTION = SHCSelectEntityDescription[SHCOutdoorSiren](
 )
 
 
+def _profile_options(device: SHCDevice) -> list[str]:
+    """Return the installation profiles the device advertises."""
+    return [str(profile).lower() for profile in device.supported_profiles]
+
+
+def _profile_current_option(
+    device: SHCDevice, options: Sequence[str] | None
+) -> str | None:
+    """Return the current installation profile, if it is a known option."""
+    if device.profile is None:
+        return None
+    profile = str(device.profile).lower()
+    return profile if profile in (options or []) else None
+
+
+def _profile_select_option(device: SHCDevice, option: str) -> None:
+    """Write the installation profile."""
+    device.set_profile(option.upper())
+
+
+INSTALLATION_PROFILE_DESCRIPTION = SHCSelectEntityDescription[SHCDevice](
+    key="installation_profile",
+    translation_key="installation_profile",
+    entity_category=EntityCategory.CONFIG,
+    options_fn=_profile_options,
+    current_option_fn=_profile_current_option,
+    select_option_fn=_profile_select_option,
+    # A different profile can add or remove entities of the device.
+    reload_after_select=True,
+)
+
+
 def _motion_select_option(device: SHCMotionDetector2, option: str) -> None:
     """Write the Motion Detector II's motion sensitivity."""
     device.motion_sensitivity = PirSensorConfigurationService.MotionSensitivity[
@@ -90,6 +127,31 @@ MOTION_SENSITIVITY_DESCRIPTION = SHCSelectEntityDescription[SHCMotionDetector2](
     options=["high", "middle", "low"],
     current_option_fn=lambda device, options: device.motion_sensitivity.name.lower(),
     select_option_fn=_motion_select_option,
+)
+
+
+def _orientation_light_current_option(
+    device: SHCMotionDetector2, options: Sequence[str] | None
+) -> str | None:
+    """Read the Motion Detector II's orientation-light response time."""
+    interval = device.long_poll_interval
+    if interval is PollControlService.PollControlState.UNKNOWN:
+        return None
+    return str(interval.name.lower())
+
+
+def _orientation_light_select_option(device: SHCMotionDetector2, option: str) -> None:
+    """Write the Motion Detector II's orientation-light response time."""
+    device.long_poll_interval = PollControlService.PollControlState[option.upper()]
+
+
+ORIENTATION_LIGHT_RESPONSE_DESCRIPTION = SHCSelectEntityDescription[SHCMotionDetector2](
+    key="orientation_light_response_time",
+    translation_key="orientation_light_response_time",
+    entity_category=EntityCategory.CONFIG,
+    options=["long", "short"],
+    current_option_fn=_orientation_light_current_option,
+    select_option_fn=_orientation_light_select_option,
 )
 
 
@@ -372,6 +434,27 @@ SMART_SENSITIVITY_COMFORT_LEVEL_DESCRIPTION = SHCSelectEntityDescription[
 )
 
 
+def _dimmer_phase_control_select_option(
+    device: SHCMicromoduleDimmer, option: str
+) -> None:
+    """Write the dimmer's phase-control mode."""
+    device.edge_phase_control_mode = DimmerConfigurationService.EdgePhaseControlMode[
+        option.upper()
+    ]
+
+
+DIMMER_PHASE_CONTROL_DESCRIPTION = SHCSelectEntityDescription[SHCMicromoduleDimmer](
+    key="dimmer_phase_control",
+    translation_key="dimmer_phase_control",
+    entity_category=EntityCategory.CONFIG,
+    options=["trailing", "leading"],
+    current_option_fn=lambda device, options: (
+        mode.name.lower() if (mode := device.edge_phase_control_mode) else None
+    ),
+    select_option_fn=_dimmer_phase_control_select_option,
+)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     config_entry: BoschConfigEntry,
@@ -384,6 +467,23 @@ async def async_setup_entry(
         assert shc_info is not None and shc_info.unique_id is not None
 
     entities: list[SHCSelect] = []
+    entities.extend(
+        SHCSelect(
+            hass=hass,
+            device=device,
+            parent_id=shc_info.unique_id,
+            entry_id=config_entry.entry_id,
+            description=INSTALLATION_PROFILE_DESCRIPTION,
+        )
+        for device in (
+            *session.device_helper.motion_detectors2,
+            *session.device_helper.micromodule_relays,
+            *session.device_helper.micromodule_impulse_relays,
+            *session.device_helper.smart_plugs,
+            *session.device_helper.smart_plugs_compact,
+        )
+        if device.supported_profiles
+    )
     entities.extend(
         SHCSelect(
             hass=hass,
@@ -413,6 +513,17 @@ async def async_setup_entry(
             description=MOTION_SENSITIVITY_DESCRIPTION,
         )
         for detector in motion_detectors
+    )
+
+    entities.extend(
+        SHCSelect(
+            hass=hass,
+            device=detector,
+            parent_id=shc_info.unique_id,
+            entry_id=config_entry.entry_id,
+            description=ORIENTATION_LIGHT_RESPONSE_DESCRIPTION,
+        )
+        for detector in session.device_helper.motion_detectors2
     )
 
     entities.extend(
@@ -581,6 +692,18 @@ async def async_setup_entry(
             SMART_SENSITIVITY_COMFORT_LEVEL_DESCRIPTION,
         )
     )
+    entities.extend(
+        SHCSelect(
+            hass=hass,
+            device=dimmer,
+            parent_id=shc_info.unique_id,
+            entry_id=config_entry.entry_id,
+            description=DIMMER_PHASE_CONTROL_DESCRIPTION,
+        )
+        for dimmer in session.device_helper.micromodule_dimmers
+        if dimmer.supports_dimmer_configuration
+        and dimmer.edge_phase_control_mode is not None
+    )
 
     async_add_entities(entities)
 
@@ -605,6 +728,8 @@ class SHCSelect[_DeviceT: SHCDevice](SHCEntity, SelectEntity):
             hass=hass, device=device, parent_id=parent_id, entry_id=entry_id
         )
         self._attr_unique_id = f"{device.serial}_{description.key}"
+        if description.options_fn is not None:
+            self._attr_options = description.options_fn(device)
 
     @property
     @override
@@ -616,3 +741,7 @@ class SHCSelect[_DeviceT: SHCDevice](SHCEntity, SelectEntity):
     def select_option(self, option: str) -> None:
         """Select an option, writing it to the device."""
         self.entity_description.select_option_fn(self._device, option)
+        if self.entity_description.reload_after_select:
+            self.hass.add_job(
+                self.hass.config_entries.async_schedule_reload, self._entry_id
+            )

@@ -2,13 +2,15 @@
 
 from unittest.mock import AsyncMock
 
+from aiohttp import ClientError
 import probatio
+from pydaikin.exceptions import DaikinCommandRejected
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
 from homeassistant.components.daikin.const import DOMAIN, KEY_MAC
-from homeassistant.components.daikin.services import ATTR_EN_DEMAND, ATTR_MAX_POW
-from homeassistant.const import ATTR_DEVICE_ID, ATTR_MODE, CONF_HOST
+from homeassistant.components.daikin.services import DaikinServiceArgument
+from homeassistant.const import CONF_HOST, CommonServiceArgument
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
@@ -59,11 +61,11 @@ async def test_set_demand_control(
         DOMAIN,
         "set_demand_control",
         {
-            ATTR_DEVICE_ID: _device_id(
+            CommonServiceArgument.DEVICE_ID: _device_id(
                 device_registry, config_entry.entry_id, zone_device.mac
             ),
-            ATTR_EN_DEMAND: True,
-            ATTR_MAX_POW: 40,
+            DaikinServiceArgument.EN_DEMAND: True,
+            DaikinServiceArgument.MAX_POW: 40,
         },
         blocking=True,
     )
@@ -97,12 +99,12 @@ async def test_set_demand_control_with_mode(
         DOMAIN,
         "set_demand_control",
         {
-            ATTR_DEVICE_ID: _device_id(
+            CommonServiceArgument.DEVICE_ID: _device_id(
                 device_registry, config_entry.entry_id, zone_device.mac
             ),
-            ATTR_EN_DEMAND: True,
-            ATTR_MAX_POW: 40,
-            ATTR_MODE: mode,
+            DaikinServiceArgument.EN_DEMAND: True,
+            DaikinServiceArgument.MAX_POW: 40,
+            DaikinServiceArgument.MODE: mode,
         },
         blocking=True,
     )
@@ -130,10 +132,10 @@ async def test_set_demand_control_disabled(
         DOMAIN,
         "set_demand_control",
         {
-            ATTR_DEVICE_ID: _device_id(
+            CommonServiceArgument.DEVICE_ID: _device_id(
                 device_registry, config_entry.entry_id, zone_device.mac
             ),
-            ATTR_EN_DEMAND: False,
+            DaikinServiceArgument.EN_DEMAND: False,
         },
         blocking=True,
     )
@@ -161,11 +163,11 @@ async def test_set_demand_control_invalid_max_pow(
             DOMAIN,
             "set_demand_control",
             {
-                ATTR_DEVICE_ID: _device_id(
+                CommonServiceArgument.DEVICE_ID: _device_id(
                     device_registry, config_entry.entry_id, zone_device.mac
                 ),
-                ATTR_EN_DEMAND: True,
-                ATTR_MAX_POW: invalid_max_pow,
+                DaikinServiceArgument.EN_DEMAND: True,
+                DaikinServiceArgument.MAX_POW: invalid_max_pow,
             },
             blocking=True,
         )
@@ -188,12 +190,53 @@ async def test_set_demand_control_unsupported(
             DOMAIN,
             "set_demand_control",
             {
-                ATTR_DEVICE_ID: _device_id(
+                CommonServiceArgument.DEVICE_ID: _device_id(
                     device_registry, config_entry.entry_id, zone_device.mac
                 ),
-                ATTR_EN_DEMAND: True,
-                ATTR_MAX_POW: 40,
+                DaikinServiceArgument.EN_DEMAND: True,
+                DaikinServiceArgument.MAX_POW: 40,
             },
             blocking=True,
         )
     assert err.value.translation_key == "demand_control_unsupported"
+
+
+@pytest.mark.parametrize(
+    ("side_effect", "error"),
+    [
+        (
+            DaikinCommandRejected("PARAM NG"),
+            "Daikin rejected the request: ret=PARAM NG",
+        ),
+        (ClientError("connection lost"), "connection lost"),
+        (TimeoutError, "TimeoutError"),
+    ],
+)
+async def test_set_demand_control_failed(
+    hass: HomeAssistant,
+    device_registry: dr.DeviceRegistry,
+    zone_device: ZoneDevice,
+    side_effect: Exception,
+    error: str,
+) -> None:
+    """Test the set_demand_control service when the command fails."""
+    zone_device.support_demand_control = True
+    zone_device.set_demand_control = AsyncMock(side_effect=side_effect)
+
+    config_entry = await _async_setup_daikin(hass, zone_device)
+
+    with pytest.raises(HomeAssistantError) as err:
+        await hass.services.async_call(
+            DOMAIN,
+            "set_demand_control",
+            {
+                CommonServiceArgument.DEVICE_ID: _device_id(
+                    device_registry, config_entry.entry_id, zone_device.mac
+                ),
+                DaikinServiceArgument.EN_DEMAND: True,
+                DaikinServiceArgument.MAX_POW: 40,
+            },
+            blocking=True,
+        )
+    assert err.value.translation_key == "error_communicating"
+    assert err.value.translation_placeholders == {"error": error}

@@ -1,213 +1,401 @@
-"""Tests for Vallox services."""
+"""Tests for the Vallox integration setup."""
 
+import asyncio
+from unittest.mock import AsyncMock
+
+from freezegun.api import FrozenDateTimeFactory
 import pytest
-from pytest_homeassistant.common import MockConfigEntry
-from vallox_websocket_api import Profile, ValloxApiException
+from pytest_homeassistant.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+    load_json_object_fixture,
+)
+from syrupy.assertion import SnapshotAssertion
+from vallox_websocket_api import MetricData, ValloxApiException
 
-from homeassistant.components.vallox.const import (
-    DOMAIN,
-    I18N_KEY_TO_VALLOX_PROFILE,
-    PROFILE_DURATION_INDEFINITE,
-)
-from homeassistant.components.vallox.services import (
-    ATTR_DURATION,
-    ATTR_PROFILE,
-    ATTR_PROFILE_FAN_SPEED,
-    ValloxService,
-)
+from homeassistant.components.vallox.const import DOMAIN, STATE_SCAN_INTERVAL
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import CONF_HOST, CONF_NAME, STATE_UNAVAILABLE, Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 
-from .conftest import patch_set_fan_speed, patch_set_profile
-
-
-@pytest.mark.parametrize(
-    ("service", "profile"),
-    [
-        (ValloxService.SET_PROFILE_FAN_SPEED_HOME, Profile.HOME),
-        (ValloxService.SET_PROFILE_FAN_SPEED_AWAY, Profile.AWAY),
-        (ValloxService.SET_PROFILE_FAN_SPEED_BOOST, Profile.BOOST),
-    ],
+from . import (
+    METRICS_OTHER_UNIT,
+    OTHER_HOST,
+    OTHER_UUID,
+    TEST_HOST,
+    TEST_NAME,
+    TEST_UUID,
+    setup_integration,
 )
-async def test_create_service(
-    hass: HomeAssistant,
-    mock_entry: MockConfigEntry,
-    service: str,
-    profile: Profile,
+
+
+def add_devices(
+    device_registry: dr.DeviceRegistry, config_entry: MockConfigEntry, uuids: list[str]
 ) -> None:
-    """Test services for setting fan speed."""
-    # Act
-    await hass.config_entries.async_setup(mock_entry.entry_id)
+    """Add the devices of units that the config entry was set up with before."""
+    for uuid in uuids:
+        device_registry.async_get_or_create(
+            config_entry_id=config_entry.entry_id, identifiers={(DOMAIN, uuid)}
+        )
+
+
+def get_device_uuids(
+    device_registry: dr.DeviceRegistry, config_entry: MockConfigEntry
+) -> set[str]:
+    """Return the UUIDs of the devices of a config entry."""
+    return {
+        uuid
+        for device in dr.async_entries_for_config_entry(
+            device_registry, config_entry.entry_id
+        )
+        for _, uuid in device.identifiers
+    }
+
+
+@pytest.mark.usefixtures("init_integration")
+async def test_device(
+    mock_config_entry: MockConfigEntry,
+    device_registry: dr.DeviceRegistry,
+    snapshot: SnapshotAssertion,
+) -> None:
+    """Test the device of the unit."""
+    device = device_registry.async_get_device_by_identifier(
+        (DOMAIN, TEST_UUID), mock_config_entry.entry_id
+    )
+
+    assert device == snapshot
+
+
+@pytest.mark.usefixtures("init_integration")
+async def test_load_unload_entry(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry
+) -> None:
+    """Test loading and unloading the config entry."""
+    assert mock_config_entry.state is ConfigEntryState.LOADED
+
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
     await hass.async_block_till_done()
 
-    with patch_set_fan_speed() as set_fan_speed:
-        await hass.services.async_call(
+    assert mock_config_entry.state is ConfigEntryState.NOT_LOADED
+
+
+async def test_setup_unit_offline(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_vallox_client: AsyncMock,
+) -> None:
+    """Test that setup is retried when the unit cannot be reached."""
+    mock_vallox_client.fetch_metric_data.side_effect = ValloxApiException(
+        "Unit offline"
+    )
+
+    await setup_integration(hass, mock_config_entry)
+
+    assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
+
+
+async def test_legacy_entry_takes_unique_id_from_device(
+    hass: HomeAssistant,
+    mock_legacy_config_entry: MockConfigEntry,
+    mock_vallox_client: AsyncMock,
+    device_registry: dr.DeviceRegistry,
+) -> None:
+    """Test that a legacy entry can be reconfigured if its unit has a new address."""
+    mock_legacy_config_entry.add_to_hass(hass)
+    add_devices(device_registry, mock_legacy_config_entry, [TEST_UUID])
+    # A device of another integration does not make the unit of the entry unclear.
+    helper_entry = MockConfigEntry(domain="other_domain")
+    helper_entry.add_to_hass(hass)
+    add_devices(device_registry, helper_entry, [TEST_UUID])
+    mock_vallox_client.fetch_metric_data.side_effect = ValloxApiException(
+        "Unit offline"
+    )
+
+    await hass.config_entries.async_setup(mock_legacy_config_entry.entry_id)
+
+    assert mock_legacy_config_entry.state is ConfigEntryState.SETUP_RETRY
+    assert mock_legacy_config_entry.unique_id == TEST_UUID
+
+    mock_vallox_client.fetch_metric_data.side_effect = None
+    result = await mock_legacy_config_entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: OTHER_HOST}
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert mock_legacy_config_entry.state is ConfigEntryState.LOADED
+    assert mock_legacy_config_entry.data[CONF_HOST] == OTHER_HOST
+
+
+@pytest.mark.usefixtures("mock_vallox_client")
+@pytest.mark.parametrize(
+    "uuids",
+    [
+        pytest.param([TEST_UUID], id="same_unit"),
+        pytest.param([], id="no_device"),
+        pytest.param([OTHER_UUID, TEST_UUID], id="replaced_unit"),
+    ],
+)
+async def test_legacy_entry_gets_unique_id(
+    hass: HomeAssistant,
+    mock_legacy_config_entry: MockConfigEntry,
+    device_registry: dr.DeviceRegistry,
+    uuids: list[str],
+) -> None:
+    """Test that a legacy entry gets the unique ID and only keeps its unit's device."""
+    mock_legacy_config_entry.add_to_hass(hass)
+    add_devices(device_registry, mock_legacy_config_entry, uuids)
+
+    await hass.config_entries.async_setup(mock_legacy_config_entry.entry_id)
+
+    assert mock_legacy_config_entry.state is ConfigEntryState.LOADED
+    assert mock_legacy_config_entry.unique_id == TEST_UUID
+    assert get_device_uuids(device_registry, mock_legacy_config_entry) == {TEST_UUID}
+
+
+@pytest.mark.usefixtures("mock_vallox_client")
+async def test_legacy_entry_entities(
+    hass: HomeAssistant,
+    mock_legacy_config_entry: MockConfigEntry,
+    device_registry: dr.DeviceRegistry,
+    entity_registry: er.EntityRegistry,
+) -> None:
+    """Test that a legacy entry only loses the entities of a replaced unit."""
+    mock_legacy_config_entry.add_to_hass(hass)
+    add_devices(device_registry, mock_legacy_config_entry, [OTHER_UUID, TEST_UUID])
+    for uuid, object_id in ((OTHER_UUID, "replaced_fan"), (TEST_UUID, "my_fan")):
+        device = device_registry.async_get_device_by_identifier(
+            (DOMAIN, uuid), mock_legacy_config_entry.entry_id
+        )
+        entity_registry.async_get_or_create(
+            Platform.FAN,
             DOMAIN,
-            service,
-            service_data={ATTR_PROFILE_FAN_SPEED: 30},
+            uuid,
+            suggested_object_id=object_id,
+            config_entry=mock_legacy_config_entry,
+            device_id=device.id,
         )
+    entity_registry.async_update_entity("fan.my_fan", name="My fan")
 
-        await hass.async_block_till_done()
-
-        # Assert
-        set_fan_speed.assert_called_once_with(profile, 30)
-
-
-@pytest.mark.parametrize(
-    ("profile", "duration"),
-    [
-        ("home", None),
-        ("home", 15),
-        ("away", None),
-        ("away", 15),
-        ("boost", None),
-        ("boost", 15),
-        ("fireplace", None),
-        ("fireplace", 15),
-        ("extra", None),
-        ("extra", 15),
-        ("auto", None),
-        ("auto", 15),
-    ],
-)
-async def test_set_profile_service(
-    hass: HomeAssistant, mock_entry: MockConfigEntry, profile: str, duration: int | None
-) -> None:
-    """Test service for setting profile and duration."""
-    # Act
-    await hass.config_entries.async_setup(mock_entry.entry_id)
+    await hass.config_entries.async_setup(mock_legacy_config_entry.entry_id)
     await hass.async_block_till_done()
 
-    with patch_set_profile() as set_profile:
-        service_data = {ATTR_PROFILE: profile} | (
-            {ATTR_DURATION: duration} if duration is not None else {}
-        )
-
-        await hass.services.async_call(
-            DOMAIN,
-            ValloxService.SET_PROFILE,
-            service_data=service_data,
-        )
-
-        await hass.async_block_till_done()
-
-        # Assert
-        set_profile.assert_called_once_with(
-            I18N_KEY_TO_VALLOX_PROFILE[profile], duration
-        )
+    assert entity_registry.async_get("fan.replaced_fan") is None
+    assert entity_registry.async_get("fan.my_fan").name == "My fan"
+    assert hass.states.get("fan.my_fan")
 
 
 @pytest.mark.parametrize(
-    ("service", "expected_profile"),
+    "uuids",
     [
-        (ValloxService.SET_PROFILE_FAN_SPEED_HOME, "home"),
-        (ValloxService.SET_PROFILE_FAN_SPEED_AWAY, "away"),
-        (ValloxService.SET_PROFILE_FAN_SPEED_BOOST, "boost"),
+        pytest.param([], id="no_device"),
+        pytest.param([OTHER_UUID, TEST_UUID], id="replaced_unit"),
     ],
 )
-async def test_set_profile_fan_speed_error(
+async def test_legacy_entry_unit_offline(
     hass: HomeAssistant,
-    mock_entry: MockConfigEntry,
-    service: str,
-    expected_profile: str,
+    mock_legacy_config_entry: MockConfigEntry,
+    mock_vallox_client: AsyncMock,
+    device_registry: dr.DeviceRegistry,
+    uuids: list[str],
 ) -> None:
-    """Test error handling when setting fan speed fails."""
-    await hass.config_entries.async_setup(mock_entry.entry_id)
+    """Test that a legacy entry without a clear device waits for the unit."""
+    mock_legacy_config_entry.add_to_hass(hass)
+    add_devices(device_registry, mock_legacy_config_entry, uuids)
+    mock_vallox_client.fetch_metric_data.side_effect = ValloxApiException(
+        "Unit offline"
+    )
+
+    await hass.config_entries.async_setup(mock_legacy_config_entry.entry_id)
+
+    assert mock_legacy_config_entry.state is ConfigEntryState.SETUP_RETRY
+    assert mock_legacy_config_entry.unique_id is None
+    assert get_device_uuids(device_registry, mock_legacy_config_entry) == set(uuids)
+
+
+async def test_legacy_entries_of_moved_unit(
+    hass: HomeAssistant,
+    mock_legacy_config_entry: MockConfigEntry,
+    mock_vallox_client: AsyncMock,
+    device_registry: dr.DeviceRegistry,
+) -> None:
+    """Test that the entry with the current address gets the unique ID.
+
+    The unit got a new address, and the user added it again.
+    """
+    mock_legacy_config_entry.add_to_hass(hass)
+    new_entry = MockConfigEntry(
+        domain=DOMAIN, data={CONF_HOST: OTHER_HOST, CONF_NAME: TEST_NAME}
+    )
+    new_entry.add_to_hass(hass)
+    add_devices(device_registry, mock_legacy_config_entry, [TEST_UUID])
+    add_devices(device_registry, new_entry, [TEST_UUID])
+
+    mock_vallox_client.fetch_metric_data.side_effect = [
+        ValloxApiException("Unit offline"),
+        mock_vallox_client.fetch_metric_data.return_value,
+    ]
+    # Also sets up new_entry, because the integration is not set up yet.
+    await hass.config_entries.async_setup(mock_legacy_config_entry.entry_id)
     await hass.async_block_till_done()
 
-    with patch_set_fan_speed() as set_fan_speed:
-        set_fan_speed.side_effect = ValloxApiException("Connection error")
-
-        with pytest.raises(HomeAssistantError) as exc_info:
-            await hass.services.async_call(
-                DOMAIN,
-                service,
-                service_data={ATTR_PROFILE_FAN_SPEED: 30},
-                blocking=True,
-            )
-
-        assert exc_info.value.translation_domain == DOMAIN
-        assert exc_info.value.translation_key == "failed_to_set_fan_speed_for_profile"
-        assert exc_info.value.translation_placeholders == {
-            "profile": expected_profile,
-            "fan_speed": "30",
-        }
+    assert mock_legacy_config_entry.state is ConfigEntryState.SETUP_RETRY
+    assert mock_legacy_config_entry.unique_id is None
+    assert new_entry.state is ConfigEntryState.LOADED
+    assert new_entry.unique_id == TEST_UUID
 
 
+async def test_legacy_entry_unit_already_configured(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_vallox_client: AsyncMock,
+    device_registry: dr.DeviceRegistry,
+) -> None:
+    """Test that a legacy entry does not take the unique ID of another entry.
+
+    The unit was added again while the legacy entry was disabled, but never set up.
+    """
+    mock_config_entry.add_to_hass(hass)
+    legacy_entry = MockConfigEntry(
+        domain=DOMAIN, data={CONF_HOST: OTHER_HOST, CONF_NAME: TEST_NAME}
+    )
+    legacy_entry.add_to_hass(hass)
+    add_devices(device_registry, legacy_entry, [TEST_UUID])
+    mock_vallox_client.fetch_metric_data.side_effect = ValloxApiException(
+        "Unit offline"
+    )
+
+    await hass.config_entries.async_setup(legacy_entry.entry_id)
+
+    assert legacy_entry.state is ConfigEntryState.SETUP_RETRY
+    assert legacy_entry.unique_id is None
+
+
+async def test_legacy_entries_of_same_unit(
+    hass: HomeAssistant,
+    mock_legacy_config_entry: MockConfigEntry,
+    mock_vallox_client: AsyncMock,
+) -> None:
+    """Test that only one of two entries that reach the same unit is set up."""
+    mock_legacy_config_entry.add_to_hass(hass)
+    duplicate_entry = MockConfigEntry(
+        domain=DOMAIN, data={CONF_HOST: OTHER_HOST, CONF_NAME: TEST_NAME}
+    )
+    duplicate_entry.add_to_hass(hass)
+    metric_data = mock_vallox_client.fetch_metric_data.return_value
+
+    async def fetch_metric_data() -> MetricData:
+        # Let both entries wait for the unit at the same time.
+        await asyncio.sleep(0)
+        return metric_data
+
+    mock_vallox_client.fetch_metric_data.side_effect = fetch_metric_data
+    # Also sets up duplicate_entry, because the integration is not set up yet.
+    await hass.config_entries.async_setup(mock_legacy_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert mock_legacy_config_entry.state is ConfigEntryState.LOADED
+    assert mock_legacy_config_entry.unique_id == TEST_UUID
+    assert duplicate_entry.state is ConfigEntryState.SETUP_ERROR
+    assert duplicate_entry.error_reason_translation_key == "duplicate_entry"
+    assert duplicate_entry.error_reason_translation_placeholders == {"host": TEST_HOST}
+    assert duplicate_entry.unique_id is None
+
+
+@pytest.mark.usefixtures("mock_vallox_client")
+@pytest.mark.parametrize("metrics", [METRICS_OTHER_UNIT])
 @pytest.mark.parametrize(
-    ("profile", "duration"),
+    ("config_entry_fixture", "uuids", "unique_id", "translation_key"),
     [
-        ("home", None),
-        ("home", PROFILE_DURATION_INDEFINITE),
-        ("boost", None),
-        ("boost", PROFILE_DURATION_INDEFINITE),
-        ("extra", None),
+        pytest.param(
+            "mock_config_entry", [TEST_UUID], TEST_UUID, "different_unit", id="entry"
+        ),
+        pytest.param(
+            "mock_legacy_config_entry",
+            [TEST_UUID],
+            TEST_UUID,
+            "different_unit",
+            id="legacy_entry",
+        ),
+        pytest.param(
+            "mock_legacy_config_entry",
+            ["replaced", TEST_UUID],
+            None,
+            "unknown_unit",
+            id="legacy_entry_with_replaced_unit",
+        ),
     ],
 )
-async def test_set_profile_without_duration_error(
+async def test_setup_different_unit(
     hass: HomeAssistant,
-    mock_entry: MockConfigEntry,
-    profile: str,
-    duration: int | None,
+    device_registry: dr.DeviceRegistry,
+    request: pytest.FixtureRequest,
+    config_entry_fixture: str,
+    uuids: list[str],
+    unique_id: str | None,
+    translation_key: str,
 ) -> None:
-    """Test error handling when setting profile with no/indefinite duration fails."""
-    await hass.config_entries.async_setup(mock_entry.entry_id)
-    await hass.async_block_till_done()
+    """Test that an entry is not set up with a different unit, and keeps its devices."""
+    config_entry: MockConfigEntry = request.getfixturevalue(config_entry_fixture)
+    config_entry.add_to_hass(hass)
+    add_devices(device_registry, config_entry, uuids)
 
-    with patch_set_profile() as set_profile:
-        set_profile.side_effect = ValloxApiException("API error")
+    await hass.config_entries.async_setup(config_entry.entry_id)
 
-        service_data = {ATTR_PROFILE: profile} | (
-            {ATTR_DURATION: duration} if duration is not None else {}
+    assert config_entry.state is ConfigEntryState.SETUP_RETRY
+    assert config_entry.error_reason_translation_key == translation_key
+    assert config_entry.error_reason_translation_placeholders == {"host": TEST_HOST}
+    assert config_entry.unique_id == unique_id
+    assert get_device_uuids(device_registry, config_entry) == set(uuids)
+
+
+@pytest.mark.usefixtures("entity_registry_enabled_by_default", "init_integration")
+@pytest.mark.parametrize(
+    "fetch_result",
+    [
+        pytest.param(ValloxApiException("Unit offline"), id="offline"),
+        pytest.param(
+            MetricData(
+                load_json_object_fixture("metrics.json", DOMAIN) | METRICS_OTHER_UNIT
+            ),
+            id="different_unit",
+        ),
+    ],
+)
+async def test_unit_unavailable_after_setup(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_vallox_client: AsyncMock,
+    entity_registry: er.EntityRegistry,
+    freezer: FrozenDateTimeFactory,
+    fetch_result: MetricData | ValloxApiException,
+) -> None:
+    """Test that entities are unavailable if the unit is offline or a different one."""
+    entity_ids = [
+        entry.entity_id
+        for entry in er.async_entries_for_config_entry(
+            entity_registry, mock_config_entry.entry_id
         )
+    ]
 
-        with pytest.raises(HomeAssistantError) as exc_info:
-            await hass.services.async_call(
-                DOMAIN,
-                ValloxService.SET_PROFILE,
-                service_data=service_data,
-                blocking=True,
-            )
-
-        assert exc_info.value.translation_domain == DOMAIN
-        assert exc_info.value.translation_key == "failed_to_set_profile"
-        assert exc_info.value.translation_placeholders == {"profile": profile}
-
-
-@pytest.mark.parametrize(
-    ("profile", "duration"),
-    [
-        ("home", 15),
-        ("boost", 20),
-        ("fireplace", 10),
-    ],
-)
-async def test_set_profile_with_duration_error(
-    hass: HomeAssistant,
-    mock_entry: MockConfigEntry,
-    profile: str,
-    duration: int | None,
-) -> None:
-    """Test error handling when setting profile with duration fails."""
-    await hass.config_entries.async_setup(mock_entry.entry_id)
+    mock_vallox_client.fetch_metric_data.side_effect = [fetch_result]
+    freezer.tick(STATE_SCAN_INTERVAL)
+    async_fire_time_changed(hass)
     await hass.async_block_till_done()
 
-    with patch_set_profile() as set_profile:
-        set_profile.side_effect = ValloxApiException("API error")
+    assert {hass.states.get(entity_id).state for entity_id in entity_ids} == {
+        STATE_UNAVAILABLE
+    }
 
-        service_data = {ATTR_PROFILE: profile} | ({ATTR_DURATION: duration})
+    mock_vallox_client.fetch_metric_data.side_effect = None
+    freezer.tick(STATE_SCAN_INTERVAL)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
 
-        with pytest.raises(HomeAssistantError) as exc_info:
-            await hass.services.async_call(
-                DOMAIN,
-                ValloxService.SET_PROFILE,
-                service_data=service_data,
-                blocking=True,
-            )
-
-        assert exc_info.value.translation_domain == DOMAIN
-        assert exc_info.value.translation_key == "failed_to_set_profile_for_duration"
-        assert exc_info.value.translation_placeholders == {
-            "profile": profile,
-            "duration": str(duration),
-        }
+    assert STATE_UNAVAILABLE not in {
+        hass.states.get(entity_id).state for entity_id in entity_ids
+    }

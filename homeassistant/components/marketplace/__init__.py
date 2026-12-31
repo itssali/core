@@ -25,11 +25,7 @@ from homeassistant.exceptions import (
     ConfigEntryNotReady,
     HomeAssistantError,
 )
-from homeassistant.helpers import (
-    config_validation as cv,
-    discovery_flow,
-    issue_registry as ir,
-)
+from homeassistant.helpers import config_validation as cv, discovery_flow
 from homeassistant.helpers.device_registry import AnyDeviceEntry
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.typing import ConfigType
@@ -42,7 +38,6 @@ from .const import (
     DOMAIN,
     LEGACY_DASHBOARD_RESOURCE_BASE,
     LEGACY_HACS_SYSTEM_ID,
-    RESTART_ISSUE_PREFIX,
 )
 from .enums import DisabledReason, LovelaceMode, MarketplaceStage
 from .exceptions import MarketplaceError
@@ -53,6 +48,7 @@ from .migration import (
     async_remove_duplicate_entries,
     async_remove_legacy_files,
 )
+from .profiles import async_withdraw_profile_suggestions
 from .utils.backup import restore_interrupted_backups
 from .utils.file_system import async_exists
 from .utils.logger import LOGGER
@@ -65,6 +61,7 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 # Set once the old plugin path is served, a route can not be removed on reload
 DATA_LEGACY_PLUGIN_PATH: HassKey[None] = HassKey(f"{DOMAIN}_legacy_plugin_path")
+DATA_CREATED_WWW_DIRECTORY: HassKey[None] = HassKey(f"{DOMAIN}_created_www_directory")
 
 
 class LegacyPanelRedirectView(HomeAssistantView):
@@ -88,7 +85,6 @@ class LegacyPanelRedirectView(HomeAssistantView):
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up the Marketplace integration."""
     await async_remove_duplicate_entries(hass)
-    _async_remove_restart_issues(hass)
 
     # Registered once per start, the handlers look the loaded entry up themselves
     async_register_websocket_commands(hass)
@@ -96,7 +92,12 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     # Not tied to the entry, the panel explains a setup that failed. It is
     # reached from the Settings dashboard, so it never shows in the sidebar.
     async_register_built_in_panel(
-        hass, DOMAIN, require_admin=True, show_in_sidebar=False
+        hass,
+        DOMAIN,
+        sidebar_icon="mdi:store",
+        sidebar_title=DOMAIN,
+        require_admin=True,
+        show_in_sidebar=False,
     )
 
     # The custom integration lived at /hacs, where bookmarks still point
@@ -113,17 +114,6 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         )
 
     return True
-
-
-@callback
-def _async_remove_restart_issues(hass: HomeAssistant) -> None:
-    """Remove the restart issues of installs from before this start.
-
-    Home Assistant just started, so every one of them has been dealt with.
-    """
-    for domain, issue_id in list(ir.async_get(hass).issues):
-        if domain == DOMAIN and issue_id.startswith(RESTART_ISSUE_PREFIX):
-            ir.async_delete_issue(hass, DOMAIN, issue_id)
 
 
 async def _async_serve_legacy_plugin_path(
@@ -154,18 +144,19 @@ async def _async_serve_legacy_plugin_path(
 
 
 async def _async_ensure_www_directory(hass: HomeAssistant) -> bool:
-    """Create the www directory when it is missing, return if it was created.
+    """Create the www directory when it is missing, return if created this run.
 
     The frontend only registers /local when www/ exists at startup, so creating
     it here makes the next start serve what the Marketplace installs into it.
     """
     www_directory = hass.config.path("www")
     if await async_exists(hass, www_directory):
-        return False
+        return DATA_CREATED_WWW_DIRECTORY in hass.data
 
     await hass.async_add_executor_job(
         partial(os.makedirs, www_directory, exist_ok=True)
     )
+    hass.data[DATA_CREATED_WWW_DIRECTORY] = None
     LOGGER.info(
         "Created %s, dashboard resources are served after a restart", www_directory
     )
@@ -179,6 +170,8 @@ async def async_setup_entry(
     """Set up the Marketplace from its config entry."""
     async_adopt_legacy_install(hass, config_entry)
     await async_migrate_dashboard_resources(hass)
+    # Suggested again when the catalog is still out of reach with this profile
+    async_withdraw_profile_suggestions(hass)
 
     config_entry.runtime_data = marketplace = MarketplaceManager(hass, config_entry)
     LOGGER.info("Starting the Marketplace")

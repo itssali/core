@@ -9,12 +9,7 @@ import probatio
 from rachiopy import Rachio
 from requests.exceptions import ConnectTimeout
 
-from homeassistant.config_entries import (
-    ConfigEntry,
-    ConfigFlow,
-    ConfigFlowResult,
-    OptionsFlow,
-)
+from homeassistant.config_entries import ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.const import CONF_API_KEY
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
@@ -31,6 +26,7 @@ from .const import (
     KEY_STATUS,
     KEY_USERNAME,
 )
+from .device import RachioConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -49,13 +45,13 @@ async def validate_input(hass: HomeAssistant, data):
     username = None
     try:
         data = await hass.async_add_executor_job(rachio.person.info)
-        _LOGGER.debug("rachio.person.getInfo: %s", data)
+        _LOGGER.debug("rachio.person.getInfo status: %s", data[0][KEY_STATUS])
         if int(data[0][KEY_STATUS]) != HTTPStatus.OK:
             raise InvalidAuth
 
         rachio_id = data[1][KEY_ID]
         data = await hass.async_add_executor_job(rachio.person.get, rachio_id)
-        _LOGGER.debug("rachio.person.get: %s", data)
+        _LOGGER.debug("rachio.person.get status: %s", data[0][KEY_STATUS])
         if int(data[0][KEY_STATUS]) != HTTPStatus.OK:
             raise CannotConnect
 
@@ -84,7 +80,6 @@ class RachioConfigFlow(ConfigFlow, domain=DOMAIN):
             self._abort_if_unique_id_configured()
             try:
                 info = await validate_input(self.hass, user_input)
-                return self.async_create_entry(title=info["title"], data=user_input)
             except CannotConnect:
                 errors["base"] = "cannot_connect"
             except InvalidAuth:
@@ -92,6 +87,8 @@ class RachioConfigFlow(ConfigFlow, domain=DOMAIN):
             except Exception:
                 _LOGGER.exception("Unexpected exception")
                 errors["base"] = "unknown"
+            else:
+                return self.async_create_entry(title=info["title"], data=user_input)
 
         return self.async_show_form(
             step_id="user",
@@ -161,7 +158,7 @@ class RachioConfigFlow(ConfigFlow, domain=DOMAIN):
     @callback
     @override
     def async_get_options_flow(
-        config_entry: ConfigEntry,
+        config_entry: RachioConfigEntry,
     ) -> OptionsFlowHandler:
         """Get the options flow for this handler."""
         return OptionsFlowHandler()

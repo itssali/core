@@ -17,9 +17,6 @@ import yarl
 from . import auth
 from .auth import mfa_modules as auth_mfa_modules, providers as auth_providers
 from .const import (
-    ATTR_ASSUMED_STATE,
-    ATTR_FRIENDLY_NAME,
-    ATTR_HIDDEN,
     BASE_PLATFORMS,
     CONF_ALLOWLIST_EXTERNAL_DIRS,
     CONF_ALLOWLIST_EXTERNAL_URLS,
@@ -53,17 +50,17 @@ from .const import (
     EVENT_CORE_CONFIG_UPDATE,
     KEY_DATA_LOGGING_DISABLED_REASON,
     LEGACY_CONF_WHITELIST_EXTERNAL_DIRS,
+    EntityStateAttribute,
     UnitOfLength,
     __version__,
 )
 from .core import DOMAIN as HOMEASSISTANT_DOMAIN, HomeAssistant
 from .generated.currencies import HISTORIC_CURRENCIES
 from .helpers import config_validation as cv, issue_registry as ir
-from .helpers.entity_values import EntityValues
+from .helpers.entity_values import DATA_CUSTOMIZE, EntityValues
 from .helpers.storage import Store
-from .helpers.typing import UNDEFINED, UndefinedType
+from .helpers.typing import Undefined
 from .util import dt as dt_util, location
-from .util.hass_dict import HassKey
 from .util.package import is_docker_env
 from .util.unit_system import (
     _CONF_UNIT_SYSTEM_IMPERIAL,
@@ -79,8 +76,6 @@ if TYPE_CHECKING:
     from .components.http import ApiConfig
 
 _LOGGER = logging.getLogger(__name__)
-
-DATA_CUSTOMIZE: HassKey[EntityValues] = HassKey("hass_customize")
 
 CONF_CREDENTIAL: Final = "credential"
 CONF_ICE_SERVERS: Final = "ice_servers"
@@ -167,9 +162,8 @@ _PACKAGE_DEFINITION_SCHEMA = probatio.Schema(
 
 _CUSTOMIZE_DICT_SCHEMA = probatio.Schema(
     {
-        probatio.Optional(ATTR_FRIENDLY_NAME): cv.string,
-        probatio.Optional(ATTR_HIDDEN): cv.boolean,
-        probatio.Optional(ATTR_ASSUMED_STATE): cv.boolean,
+        probatio.Optional(EntityStateAttribute.FRIENDLY_NAME): cv.string,
+        probatio.Optional(EntityStateAttribute.ASSUMED_STATE): cv.boolean,
     },
     extra=probatio.ALLOW_EXTRA,
 )
@@ -733,11 +727,11 @@ class Config:
     async def _async_update(
         self,
         *,
-        country: str | UndefinedType | None = UNDEFINED,
+        country: str | Undefined | None = Undefined,
         currency: str | None = None,
         elevation: int | None = None,
-        external_url: str | UndefinedType | None = UNDEFINED,
-        internal_url: str | UndefinedType | None = UNDEFINED,
+        external_url: str | Undefined | None = Undefined,
+        internal_url: str | Undefined | None = Undefined,
         language: str | None = None,
         latitude: float | None = None,
         location_name: str | None = None,
@@ -748,16 +742,19 @@ class Config:
         unit_system: str | None = None,
     ) -> None:
         """Update the configuration from a dictionary."""
+        # First, so an invalid time zone raises before anything changes
+        if time_zone is not None:
+            await self.async_set_time_zone(time_zone)
         self.config_source = source
-        if country is not UNDEFINED:
+        if country is not Undefined:
             self.country = country
         if currency is not None:
             self.currency = currency
         if elevation is not None:
             self.elevation = elevation
-        if external_url is not UNDEFINED:
+        if external_url is not Undefined:
             self.external_url = external_url
-        if internal_url is not UNDEFINED:
+        if internal_url is not Undefined:
             self.internal_url = internal_url
         if language is not None:
             self.language = language
@@ -769,8 +766,6 @@ class Config:
             self.longitude = longitude
         if radius is not None:
             self.radius = radius
-        if time_zone is not None:
-            await self.async_set_time_zone(time_zone)
         if unit_system is not None:
             try:
                 self.units = get_unit_system(unit_system)
@@ -791,19 +786,22 @@ class Config:
         if not (data := await self._store.async_load()):
             return
 
-        # In 2021.9 we fixed validation to disallow a path (because that's never
-        # correct) but this data still lives in storage, so we print a warning.
-        if data.get("external_url") and urlparse(data["external_url"]).path not in (
-            "",
-            "/",
-        ):
-            _LOGGER.warning("Invalid external_url set. It's not allowed to have a path")
-
-        if data.get("internal_url") and urlparse(data["internal_url"]).path not in (
-            "",
-            "/",
-        ):
-            _LOGGER.warning("Invalid internal_url set. It's not allowed to have a path")
+        for key in ("external_url", "internal_url"):
+            if not data.get(key):
+                continue
+            # URLs stored before validation was tightened can be unparsable.
+            try:
+                url = yarl.URL(data[key])
+            except ValueError as err:
+                _LOGGER.warning("Invalid %s set, it will be ignored: %s", key, err)
+            else:
+                # In 2021.9 we fixed validation to disallow a path (because that's
+                # never correct) but this data still lives in storage, so we print
+                # a warning.
+                if url.path not in ("", "/"):
+                    _LOGGER.warning(
+                        "Invalid %s set. It's not allowed to have a path", key
+                    )
 
         await self._async_update(
             source=ConfigSource.STORAGE,
@@ -813,8 +811,8 @@ class Config:
             unit_system=data.get("unit_system_v2"),
             location_name=data.get("location_name"),
             time_zone=data.get("time_zone"),
-            external_url=data.get("external_url", UNDEFINED),
-            internal_url=data.get("internal_url", UNDEFINED),
+            external_url=data.get("external_url", Undefined),
+            internal_url=data.get("internal_url", Undefined),
             currency=data.get("currency"),
             country=data.get("country"),
             language=data.get("language"),
@@ -853,6 +851,7 @@ class Config:
                 private=True,
                 atomic_writes=True,
                 minor_version=CORE_STORAGE_MINOR_VERSION,
+                owner=HOMEASSISTANT_DOMAIN,
             )
             self._original_unit_system: str | None = None  # from old store 1.1
 

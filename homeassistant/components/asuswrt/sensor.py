@@ -1,7 +1,7 @@
 """Asuswrt status sensors."""
 
 from dataclasses import dataclass
-from typing import override
+from typing import Any, override
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -48,8 +48,6 @@ class AsusWrtSensorEntityDescription(SensorEntityDescription):
     factor: int | None = None
 
 
-UNIT_DEVICES = "Devices"
-
 CPU_CORE_SENSORS: tuple[AsusWrtSensorEntityDescription, ...] = tuple(
     AsusWrtSensorEntityDescription(
         key=sens_key,
@@ -68,7 +66,6 @@ CONNECTION_SENSORS: tuple[AsusWrtSensorEntityDescription, ...] = (
         key=SENSORS_CONNECTED_DEVICE[0],
         translation_key="devices_connected",
         state_class=SensorStateClass.MEASUREMENT,
-        native_unit_of_measurement=UNIT_DEVICES,
     ),
     AsusWrtSensorEntityDescription(
         key=SENSORS_RATES[0],
@@ -185,6 +182,16 @@ CONNECTION_SENSORS: tuple[AsusWrtSensorEntityDescription, ...] = (
         suggested_display_precision=1,
     ),
     AsusWrtSensorEntityDescription(
+        key=SENSORS_TEMPERATURES[5],
+        translation_key="6ghz_2_temperature",
+        state_class=SensorStateClass.MEASUREMENT,
+        device_class=SensorDeviceClass.TEMPERATURE,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        suggested_display_precision=1,
+    ),
+    AsusWrtSensorEntityDescription(
         key=SENSORS_MEMORY[0],
         translation_key="memory_usage",
         state_class=SensorStateClass.MEASUREMENT,
@@ -265,7 +272,9 @@ async def async_setup_entry(
     async_add_entities(entities, True)
 
 
-class AsusWrtSensor(CoordinatorEntity, SensorEntity):
+class AsusWrtSensor(
+    CoordinatorEntity[DataUpdateCoordinator[dict[str, Any]]], SensorEntity
+):
     """Representation of a AsusWrt sensor."""
 
     entity_description: AsusWrtSensorEntityDescription
@@ -273,7 +282,7 @@ class AsusWrtSensor(CoordinatorEntity, SensorEntity):
 
     def __init__(
         self,
-        coordinator: DataUpdateCoordinator,
+        coordinator: DataUpdateCoordinator[dict[str, Any]],
         router: AsusWrtRouter,
         description: AsusWrtSensorEntityDescription,
     ) -> None:
